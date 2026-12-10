@@ -1,0 +1,38 @@
+[
+  {
+    "Links": [{"Name":"en0","State":"active"}], "LinksKnown":true,
+    "Paths": [
+      {"Family":"IPv4","Target":"1.1.1.1","Interface":"en0","Fingerprint":"fake-v4","Status":"selected"},
+      {"Family":"IPv6","Target":"2606:4700:4700::1111","Interface":"en0","Fingerprint":"fake-v6","Status":"selected"}
+    ],
+    "Defaults":["fake-default-v4","fake-default-v6"], "DNSConfig":"fake-resolver-a", "DNSResult":"success",
+    "Probes":[{"Target":"1.1.1.1:443","Result":"success","Millis":24},{"Target":"[2606:4700:4700::1111]:443","Result":"success","Millis":29}]
+  },
+  {
+    "Links": [{"Name":"en0","State":"active"},{"Name":"utun4","State":"unknown"}], "LinksKnown":true,
+    "Paths": [
+      {"Family":"IPv4","Target":"1.1.1.1","Interface":"utun4","Fingerprint":"fake-tunnel","Status":"selected"},
+      {"Family":"IPv6","Target":"2606:4700:4700::1111","Interface":"en0","Fingerprint":"fake-v6","Status":"selected"}
+    ],
+    "Defaults":["fake-default-v4","fake-default-v6"], "DNSConfig":"fake-resolver-b", "DNSResult":"failed",
+    "Probes":[{"Target":"1.1.1.1:443","Result":"success","Millis":35},{"Target":"[2606:4700:4700::1111]:443","Result":"success","Millis":31}]
+  },
+  {
+    "Links": [{"Name":"en0","State":"active"},{"Name":"utun4","State":"unknown"}], "LinksKnown":true,
+    "Paths": [
+      {"Family":"IPv4","Target":"1.1.1.1","Interface":"utun4","Fingerprint":"fake-tunnel","Status":"selected"},
+      {"Family":"IPv6","Target":"2606:4700:4700::1111","Interface":"en0","Fingerprint":"fake-v6","Status":"selected"}
+    ],
+    "Defaults":["fake-default-v4","fake-default-v6"], "DNSConfig":"fake-resolver-b", "DNSResult":"failed",
+    "Probes":[{"Target":"1.1.1.1:443","Result":"success","Millis":42},{"Target":"[2606:4700:4700::1111]:443","Result":"success","Millis":34}]
+  },
+  {
+    "Links": [{"Name":"en0","State":"active"}], "LinksKnown":true,
+    "Paths": [
+      {"Family":"IPv4","Target":"1.1.1.1","Interface":"en0","Fingerprint":"fake-v4","Status":"selected"},
+      {"Family":"IPv6","Target":"2606:4700:4700::1111","Interface":"en0","Fingerprint":"fake-v6","Status":"selected"}
+    ],
+    "Defaults":["fake-default-v4","fake-default-v6"], "DNSConfig":"fake-resolver-a", "DNSResult":"success",
+    "Probes":[{"Target":"1.1.1.1:443","Result":"success","Millis":23},{"Target":"[2606:4700:4700::1111]:443","Result":"success","Millis":30}]
+  }
+]
