@@ -1,0 +1,11 @@
+{
+  "ifconfig": "lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384\nen0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500\n\tstatus: active\nen1: flags=8822<BROADCAST,SMART,SIMPLEX,MULTICAST> mtu 1500\n\tstatus: inactive\nutun4: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1380\n",
+  "routes4": "Routing tables\n\nInternet:\nDestination Gateway Flags Netif Expire\ndefault 192.0.2.1 UGScg en0\n0/1 link#19 UCS utun4\n192.0.2/24 link#6 UCS en0\n",
+  "routes6": "Routing tables\n\nInternet6:\nDestination Gateway Flags Netif Expire\ndefault fe80::1%en0 UGcg en0\nfe80::%utun4/64 fe80::2%utun4 UcI utun4\n",
+  "lookup4": "   route to: 1.1.1.1\ndestination: default\n    gateway: 192.0.2.1\n  interface: en0\n      flags: <UP,GATEWAY,DONE,STATIC>\n",
+  "lookup6": "   route to: 2606:4700:4700::1111\ndestination: default\n    gateway: fe80::1%en0\n  interface: en0\n      flags: <UP,GATEWAY,DONE,STATIC>\n",
+  "resolvers": "DNS configuration\n\nresolver #1\n  search domain[0] : example.test\n  nameserver[0] : 192.0.2.53\n  reach : 0x2 (Reachable)\n\nDNS configuration (for scoped queries)\n\nresolver #1\n  nameserver[0] : fe80::1%en0\n  if_index : 6 (en0)\n  flags : Scoped\n",
+  "arp": "? (192.0.2.1) at 2:0:5e:0:53:1 on en0 ifscope [ethernet]\n? (192.0.2.2) at (incomplete) on en0 ifscope [ethernet]\n",
+  "ndp": "Neighbor Linklayer Address Netif Expire St Flgs\nfe80::1%en0 2:0:5e:0:53:1 en0 23h59m59s S R\nff02::1%en0 33:33:0:0:0:1 en0 permanent R\n",
+  "lsof": "p100\ncTest App\nf10\ntIPv6\nPTCP\nn[::1]:3000\nTST=LISTEN\nf11\ntIPv4\nPTCP\nn*:8080\nTST=LISTEN\nf12\ntIPv4\nPTCP\nn192.0.2.8:53210->198.51.100.4:443\nTST=ESTABLISHED\np200\ncMockDNS\nf3\ntIPv4\nPUDP\nn*:5353\n"
+}
