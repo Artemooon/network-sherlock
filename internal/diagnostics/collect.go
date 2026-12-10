@@ -49,7 +49,11 @@ func (b *limitedOutput) Write(data []byte) (int, error) {
 }
 
 func run(parent context.Context, path string, args ...string) commandResult {
-	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	limit := 3 * time.Second
+	if path == "/usr/bin/nettop" {
+		limit = 4500 * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
@@ -80,13 +84,17 @@ func Collect(ctx context.Context, full, probe bool, capture *Capture, marked boo
 func collect(ctx context.Context, run runner, full, probe bool, capture *Capture, marked bool) Report {
 	now := time.Now().UTC().Truncate(time.Second)
 	report := Report{Version: SchemaVersion, Mode: "live", At: now, Findings: []Finding{}}
-	sample := Sample{At: now, DNSResult: "off"}
+	sample := Sample{At: now, DNSResult: "off", VPN: "unknown"}
 	var table [2][]route
 	var tableOK [2]bool
 	var lookups = make([]routeLookup, len(routeTargets))
 	var resolvers []resolver
 	var resolversOK bool
 	var inventory []Section
+	var neighborCache [2][]neighbor
+	var neighborOK [2]bool
+	var addresses map[string][]interfaceAddress
+	var localMACs map[string]string
 	var probeSection Section
 
 	task := func(wg *sync.WaitGroup, f func()) {
@@ -101,12 +109,16 @@ func collect(ctx context.Context, run runner, full, probe bool, capture *Capture
 		command := run(ctx, "/sbin/ifconfig", "-a")
 		if command.ok {
 			sample.Links, sample.LinksKnown = parseLinks(command.output)
+			addresses = interfaceAddresses(command.output)
+			if full {
+				localMACs = interfaceMACs(command.output)
+			}
 		}
 	})
 	for i, family := range []string{"IPv4", "IPv6"} {
 		task(&wg, func() {
 			command := run(ctx, "/usr/sbin/netstat", "-rnW", "-f", []string{"inet", "inet6"}[i])
-			if command.ok {
+			if command.ok && strings.TrimSpace(command.stderr) == "" {
 				table[i], tableOK[i] = parseRoutes(command.output, family)
 			}
 		})
@@ -114,11 +126,11 @@ func collect(ctx context.Context, run runner, full, probe bool, capture *Capture
 	for i, target := range routeTargets {
 		task(&wg, func() {
 			command := run(ctx, "/sbin/route", "-n", "get", target.flag, target.host)
+			raw := command.stderr
 			if command.ok {
-				lookups[i] = parseLookup(command.output, target.family, target.host)
-			} else {
-				lookups[i] = parseLookup(command.stderr, target.family, target.host)
+				raw = command.output + "\n" + raw
 			}
+			lookups[i] = parseLookup(raw, target.family, target.host)
 		})
 	}
 	task(&wg, func() {
@@ -127,8 +139,15 @@ func collect(ctx context.Context, run runner, full, probe bool, capture *Capture
 			resolvers, resolversOK = parseResolvers(command.output)
 		}
 	})
+	task(&wg, func() {
+		command := run(ctx, "/usr/sbin/scutil", "--nc", "list")
+		if command.ok {
+			sample.VPN = parseVPNServices(command.output)
+		}
+	})
 	if full {
-		task(&wg, func() { inventory = collectInventory(ctx, run) })
+		task(&wg, func() { inventory = readActivity(ctx, run) })
+		task(&wg, func() { neighborCache, neighborOK = readNeighbors(ctx, run) })
 	}
 	if probe {
 		task(&wg, func() {
@@ -139,13 +158,24 @@ func collect(ctx context.Context, run runner, full, probe bool, capture *Capture
 	wg.Wait()
 
 	report.Sections = append(report.Sections, routesSection(&sample, table, tableOK, lookups))
-	report.Sections = append(report.Sections, linksSection(sample), resolverSection(&sample, resolvers, resolversOK))
+	report.Sections = append(report.Sections, resolverSection(&sample, resolvers, resolversOK))
+	sample.SelfAssigned = selfAssignedIPv4(sample, addresses)
+	if sample.SelfAssigned {
+		report.Sections = append(report.Sections, section("ipv4-address", "IPv4 address assignment", "observed",
+			"An active LAN interface has a link-local IPv4 address and no usable sampled IPv4 route. Check local address assignment.", nil))
+	}
+	report.Cards = dashboard(sample, sample.VPN)
 	if probe {
 		report.Sections = append(report.Sections, probeSection)
 	} else {
 		report.Sections = append(report.Sections, section("probes", "Connectivity tests", "off", "External probes are off. Link and route information alone cannot measure internet access or latency.", nil))
 	}
-	report.Sections = append(report.Sections, inventory...)
+	if full {
+		devices, state := nearbyDevices(activeLAN(table, lookups, sample, addresses, localMACs), neighborCache, neighborOK, now)
+		report.NeighborState = &state
+		report.Sections = append(report.Sections, inventory...)
+		report.Sections = append(report.Sections, devices)
+	}
 	if capture != nil {
 		report.Findings = append(report.Findings, capture.Advance(sample, marked))
 		report.Capture = capture
@@ -187,19 +217,8 @@ func parseLinks(raw string) ([]Link, bool) {
 	return result, len(result) > 0
 }
 
-func linksSection(sample Sample) Section {
-	if !sample.LinksKnown {
-		return section("links", "Interfaces and tunnels", "unavailable", "macOS interface status could not be read.", nil)
-	}
-	return section("links", "Interfaces and tunnels", "available",
-		"macOS and VPN apps can create tunnel-like interfaces. An interface name alone gives no traffic or VPN attribution.",
-		rowsFor(sample.Links, func(link Link) Row {
-			value := link.State
-			if tunnelInterface(link.Name) {
-				value += " · tunnel-like"
-			}
-			return Row{link.Name, value}
-		}))
+func isDefault(destination string) bool {
+	return destination == "default" || destination == "0.0.0.0/0" || destination == "::/0"
 }
 
 func routesSection(sample *Sample, table [2][]route, tableOK [2]bool, lookups []routeLookup) Section {
@@ -231,36 +250,33 @@ func routesSection(sample *Sample, table [2][]route, tableOK [2]bool, lookups []
 			continue
 		}
 		var defaults []string
+		usableDefault := false
 		for _, entry := range table[i] {
-			if entry.Destination != "default" && entry.Destination != "0.0.0.0/0" && entry.Destination != "::/0" {
+			if !isDefault(entry.Destination) || !strings.Contains(entry.Flags, "U") || strings.ContainsAny(entry.Flags, "BR") {
 				continue
 			}
-			defaults = append(defaults, entry.Interface+" "+entry.Gateway)
-			if len(rows) < maxRows {
-				rows = append(rows, Row{family + " default", entry.Interface + " via " + entry.Gateway + " · " + entry.Flags})
+			usableDefault = true
+			matches := slices.ContainsFunc(lookups, func(lookup routeLookup) bool {
+				return lookup.Status == "selected" && lookup.Family == family &&
+					lookup.Interface == entry.Interface && lookup.Gateway == entry.Gateway
+			})
+			if matches || !strings.Contains(entry.Flags, "I") {
+				defaults = append(defaults, entry.Interface+" "+entry.Gateway)
 			}
 		}
-		if len(defaults) == 0 {
-			rows = append(rows, Row{family + " default", "No default entry"})
+		if !usableDefault {
+			rows = append(rows, Row{family + " default", "No usable default in the route table"})
 		}
 		slices.Sort(defaults)
 		sample.Defaults[i] = fingerprint(strings.Join(defaults, "\n"))
-	}
-	for _, entries := range table {
-		for _, entry := range entries {
-			if len(rows) >= maxRows {
-				break
-			}
-			rows = append(rows, Row{entry.Family + " " + entry.Destination, entry.Interface + " via " + entry.Gateway + " · " + entry.Flags})
-		}
 	}
 	for _, lookup := range lookups {
 		if lookup.Status == "unavailable" {
 			status = "partial"
 		}
 	}
-	return section("routes", "Default gateways and effective routes", status,
-		"Numeric route lookups read the local table without sending packets. Results apply to these destinations. Split tunnels can intentionally use different interfaces.", rows)
+	return section("routes", "Current routes and gateways", status,
+		"Kernel route lookups for the test destinations. Apps can use different routes.", rows)
 }
 
 func resolverSection(sample *Sample, resolvers []resolver, ok bool) Section {
@@ -280,9 +296,25 @@ func resolverSection(sample *Sample, resolvers []resolver, ok bool) Section {
 	}
 	slices.Sort(signatures)
 	sample.DNSConfig = fingerprint(strings.Join(signatures, "\n"))
-	return section("dns", "System resolver configuration", "available",
-		"Resolver settings describe configuration. Each app can resolve names differently and the settings do not establish DNS traffic paths.",
-		rowsFor(resolvers, func(r resolver) Row { return Row{r.Group + " · resolver " + r.Number, strings.Join(r.Details, "\n")} }))
+	var configured []Row
+	for _, resolver := range resolvers {
+		if resolver.Group != "Standard" {
+			continue
+		}
+		var servers []string
+		for _, field := range resolver.Details {
+			name, value, _ := strings.Cut(field, " ")
+			if strings.HasPrefix(name, "nameserver[") {
+				servers = append(servers, value)
+			}
+		}
+		if len(servers) > 0 {
+			configured = append(configured, Row{"Default configuration", strings.Join(servers, ", ")})
+		}
+		break
+	}
+	return section("dns", "Configured DNS", "available",
+		"macOS lists this as its default resolver configuration. Scoped or app-specific DNS may differ.", configured)
 }
 
 func fingerprint(value string) string {
@@ -318,21 +350,7 @@ func collectProbes(ctx context.Context, run runner) ([]Probe, string, Section) {
 	dnsStart := time.Now()
 	dns := run(probeCtx, "/usr/bin/dscacheutil", "-q", "host", "-a", "name", dnsName)
 	dnsMillis := time.Since(dnsStart).Milliseconds()
-	dnsResult := "unavailable"
-	if dns.timedOut {
-		dnsResult = "timed out"
-	}
-	if dns.ok {
-		dnsResult = "failed"
-		for _, line := range lines(dns.output) {
-			field, value, ok := strings.Cut(line, ":")
-			if ok && (strings.TrimSpace(field) == "ip_address" || strings.TrimSpace(field) == "ipv6_address") {
-				if _, err := netip.ParseAddr(strings.TrimSpace(value)); err == nil {
-					dnsResult = "success"
-				}
-			}
-		}
-	}
+	dnsResult := resolveResult(dns)
 	wg.Wait()
 	rows := rowsFor(output, func(p Probe) Row {
 		return Row{"TCP " + p.Target, fmt.Sprintf("%s · %d ms", p.Result, p.Millis)}
@@ -346,60 +364,23 @@ func collectProbes(ctx context.Context, run runner) ([]Probe, string, Section) {
 		"TCP timing measures a connection handshake. The system lookup can use cache, and its resolver traffic follows macOS settings.", rows)
 }
 
-func collectInventory(ctx context.Context, run runner) []Section {
-	var wg sync.WaitGroup
-	var output [3]commandResult
-	commands := [][]string{
-		{"/usr/sbin/lsof", "-nP", "-i", "-FpcftPnT", "-Ts"},
-		{"/usr/sbin/arp", "-an"},
-		{"/usr/sbin/ndp", "-an"},
+func resolveResult(dns commandResult) string {
+	if dns.timedOut {
+		return "timed out"
 	}
-	for i, command := range commands {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			output[i] = run(ctx, command[0], command[1:]...)
-		}()
+	if !dns.ok {
+		return "unavailable"
 	}
-	wg.Wait()
-	sockets, socketsOK := parseSockets(output[0].output)
-	socketStatus := "available"
-	socketNote := "Sockets visible to this user at sample time. Wildcard binds cover local addresses of that family; remote reachability is untested. UDP entries show bindings."
-	if (!output[0].ok && !output[0].noOutputExit) || !socketsOK {
-		socketStatus = "unavailable"
-		socketNote = "macOS socket listings were unavailable or incomplete."
-		sockets = nil
-	}
-	var connections, listeners []socket
-	for _, item := range sockets {
-		if item.Bind == "" {
-			connections = append(connections, item)
-		} else {
-			listeners = append(listeners, item)
+	for _, line := range lines(dns.output) {
+		field, value, ok := strings.Cut(line, ":")
+		if ok && (strings.TrimSpace(field) == "ip_address" || strings.TrimSpace(field) == "ipv6_address") {
+			if _, err := netip.ParseAddr(strings.TrimSpace(value)); err == nil {
+				return "success"
+			}
 		}
 	}
-	arp, arpOK := parseARP(output[1].output)
-	ndp, ndpOK := parseNDP(output[2].output)
-	neighborStatus := "available"
-	neighborNote := "Read-only ARP and NDP cache observations. Entries can appear or expire as devices communicate."
-	if !output[1].ok || !arpOK {
-		arp = nil
-		neighborStatus = "partial"
-		neighborNote += " IPv4 cache unavailable."
+	if strings.TrimSpace(dns.output) == "" && strings.TrimSpace(dns.stderr) == "" {
+		return "failed"
 	}
-	if !output[2].ok || !ndpOK {
-		ndp = nil
-		neighborStatus = "partial"
-		neighborNote += " IPv6 cache unavailable."
-	}
-	if (!output[1].ok || !arpOK) && (!output[2].ok || !ndpOK) {
-		neighborStatus = "unavailable"
-	}
-	return []Section{
-		section("listeners", "Listeners and UDP binds", socketStatus, socketNote, rowsFor(listeners, socketRow)),
-		section("connections", "Connections by process", socketStatus, socketNote, rowsFor(connections, socketRow)),
-		section("neighbors", "Passive neighbor cache", neighborStatus, neighborNote, rowsFor(append(arp, ndp...), func(n neighbor) Row {
-			return Row{n.Family + " " + n.Address, n.Link + " · " + n.Interface}
-		})),
-	}
+	return "unavailable"
 }
