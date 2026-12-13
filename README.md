@@ -11,11 +11,11 @@ Network Sherlock is a local-first macOS app for investigating internet access th
 3. Check **What happened**, **Evidence**, and **Try next**. The working and first-failure samples are available in a disclosure. If an outage you marked remains unexplained, select **Mark Recovered** when connectivity returns. Unchanged probes cannot confirm that the problem you observed is resolved.
 4. Use **Refresh Activity** to sample TCP activity and recently observed LAN IPs separately from the outage watch.
 
-**Replay Demo** opens a synthetic watch with a DNS failure, a tunnel route change, a separate TCP reachability interruption, and recovery. It also shows simulated app activity and LAN observations. Demo and activity refreshes make no external connections.
+**Replay Demo** opens a synthetic watch with a DNS failure, a tunnel route change, a separate TCP reachability interruption, and recovery. It also shows simulated app activity and LAN observations. The GUI replay includes a tunnel path with unknown protocol and a synthetic matching WireGuard handshake. Demo and activity refreshes make no external connections.
 
 ## Reading the dashboard
 
-- **VPN** shows the connection state macOS reports for services it can see. A green card means macOS reports a connected service. Tunnel reachability remains untested. A sampled tunnel route with no service status appears in gray. A disconnected VPN is also shown in gray. Target-specific routing and split tunneling can be intentional.
+- **VPN** compares the selected tunnel-like routes immediately before and after the existing TCP checks. A green “IPv4 tunnel route + TCP reached” or equivalent IPv6 result means every sampled destination in that family had a consistent selected tunnel route and a successful ordinary TCP check. Observations are dated and remain historical after stopping. Route lookups and interface addresses are local observations. The ordinary TCP sockets are not pinned to a VPN, so this does not establish the actual packet path or app-specific routing. IPv6 with no route is distinct from a selected non-tunnel route.
 - **DNS** shows the result of one macOS system name lookup, which can use the cache. An app can use a different resolver. The configured default DNS and selected route interfaces and gateways are in **Current connection details**.
 - **TCP** shows direct connection results and the fastest successful handshake. One reachable target can coexist with failed targets, including on a different IP family. Red reflects the endpoints tested. It can result from a link, route, filtering, VPN or upstream issue.
 - **App connections** shows a short sample of visible TCP flows with public-address peers. Where available, it reports recent bytes sent and received. If macOS supplies only socket state, the view shows established connections and in-progress handshakes. An established socket alone gives no traffic measurement. The retransmissions section includes only processes with positive retransmitted-byte observations. Application packet loss, UDP/QUIC activity and application-level connection success are outside this sample's visibility.
@@ -23,6 +23,22 @@ Network Sherlock is a local-first macOS app for investigating internet access th
 - **IPv4 address assignment** appears only when the Mac has a link-local IPv4 address with a missing usable sampled IPv4 route. It is a clue to check address assignment and DHCP, not a DHCP health test.
 
 The watch retains the most recent working sample, unresolved interruptions, eight completed interruptions and up to 120 timeline events. A new interruption can be shown while an earlier one remains unresolved. A newer local activity refresh after stopping updates the local readings and keeps earlier measured TCP and DNS results labelled with their check time. The watch keeps running through long sessions while the app is open. It samples when macOS lets the app run, so sleep and short interruptions can leave gaps. Starting a new watch replaces the old capture. Closing the app drops all capture and activity details. There are no diagnostic files, telemetry, packet captures, LAN scans, background services or automatic network changes.
+
+## Verify WireGuard and NordLynx
+
+Expand **VPN verification** for the three independent indicators.
+
+1. **Selected tunnel path and TCP** — each existing numeric test destination has a route lookup and an interface observation on both sides of the check. A route or interface change, or an unavailable observation, withholds the matched tunnel result. No additional external probe is sent.
+2. **Protocol and provider** — macOS service status and known service labels are shown separately from route evidence. A tunnel name alone is not protocol identification. With explicit opt-in, the helper can identify an exposed WireGuard interface from a successful, well-formed per-interface response from the local WireGuard command-line utility. A listed interface socket alone is insufficient.
+3. **Authenticated WireGuard peer evidence** — when inspection is enabled and a supported local `wg` binary is available, the helper queries only `show interfaces`, `show <interface> allowed-ips`, and `show <interface> latest-handshakes`. It requires an exact match to the selected route interface, checks that the peer prefix configuration remains consistent, and selects the most specific prefix matching the sampled destination. It reports a recent observed handshake within three minutes of the sample observation for that configured matching peer. This indicates authentication reported by WireGuard, not the actual path or encryption of the TCP probe. Unrelated, missing, ambiguous, stale or invalid peer observations are not treated as confirmation. Public peer identifiers and allowed prefixes are processed transiently and are not displayed or retained. Network Sherlock receives filtered selector output only. It does not request secret-bearing selector output, peer endpoints or configuration dumps. The local wg tool communicates with its WireGuard interface using its own internal configuration protocol.
+
+WireGuard inspection is off by default. Select **Inspect WireGuard peers using local wg** under VPN verification to enable it for subsequent watches or activity refreshes. The CLI equivalent is `-inspect-wg`. The optional tool uses fixed local installation locations under the system, Homebrew and MacPorts directories. The wg utility itself may clean stale local UAPI interface sockets while listing or opening them. Missing tools, inaccessible interfaces or provider-private telemetry leave protocol or peer evidence unavailable. Network Sherlock does not install tools, elevate privileges or change VPN configuration.
+
+For NordVPN, open the provider's **Settings → General → VPN Protocol** and confirm which protocol you selected. You can record NordLynx or WireGuard as an expected protocol in Network Sherlock. That setting is user-reported context. NordLynx is based on WireGuard, but an ordinary macOS app cannot query another app's private Network Extension configuration using `loadAllFromPreferences`. If peer telemetry is not exposed by the provider, the protocol and peer state stay unknown. For the official WireGuard macOS app, open the active tunnel and inspect its peer’s **Last Handshake Time**. No keys or logs are needed.
+
+The DNS indicator remains a system lookup result that may be cached. These fixed-target checks do not determine whether all app traffic is encrypted, whether DNS went through the tunnel, or whether a different destination follows the same route.
+
+Sources: [NordVPN macOS NordLynx instructions](https://support.nordvpn.com/hc/en-us/articles/19925285940497-How-can-I-use-NordLynx-in-the-NordVPN-app-for-macOS), [Apple Network Extension configuration scope](https://developer.apple.com/documentation/networkextension/netunnelprovidermanager), [WireGuard command manual](https://github.com/WireGuard/wireguard-tools/blob/master/src/man/wg.8), [WireGuard protocol](https://www.wireguard.com/protocol/), [WireGuard macOS peer details](https://github.com/WireGuard/wireguard-apple/blob/master/Sources/WireGuardApp/UI/macOS/ViewController/TunnelDetailTableViewController.swift#L32-L41), [WireGuard local socket handling](https://github.com/WireGuard/wireguard-tools/blob/master/src/ipc-uapi-unix.h).
 
 ## External connectivity checks
 
@@ -35,7 +51,7 @@ The checkbox starts selected. Starting with it selected requires confirmation fo
 | Cloudflare IPv6 | `[2606:4700:4700::1111]:443` |
 | macOS system name lookup | `one.one.one.one` |
 
-The TCP attempts and DNS lookup have a 2.5-second budget. The macOS resolver may answer from cache. The app makes no uploads. An already started sample may finish within a few seconds after stopping, and its result is discarded.
+The TCP attempts and DNS lookup have a 2.5-second budget. The macOS resolver may answer from cache. The app makes no uploads. Stop and window close cancel the in-flight helper and suppress checks which have not begun. Already-issued network requests may have reached their destination. The worker reaps the terminated helper and discards canceled results.
 
 ## Build the macOS app
 
@@ -57,6 +73,7 @@ go vet ./...
 mkdir -p build
 go build -o build/network-sherlock ./cmd/network-sherlock
 ./scripts/smoke-demo.sh build/network-sherlock
+build/network-sherlock -demo-vpn
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o build/network-sherlock-darwin-arm64 ./cmd/network-sherlock
 CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -o build/network-sherlock-darwin-amd64 ./cmd/network-sherlock
 ```

@@ -138,14 +138,14 @@ func interfaceAddresses(raw string) map[string][]interfaceAddress {
 			continue
 		}
 		ip = ip.WithZone("")
-		if f[0] == "inet" && f[2] == "netmask" {
-			mask, err := parseIPv4Mask(f[3])
+		if index := slices.Index(f, "netmask"); f[0] == "inet" && index >= 2 && index+1 < len(f) {
+			mask, err := parseIPv4Mask(f[index+1])
 			if err == nil {
 				result[name] = append(result[name], interfaceAddress{ip, netip.PrefixFrom(ip, mask)})
 			}
 		}
-		if f[0] == "inet6" && f[2] == "prefixlen" {
-			if p, err := netip.ParsePrefix(ip.String() + "/" + f[3]); err == nil {
+		if index := slices.Index(f, "prefixlen"); f[0] == "inet6" && index >= 2 && index+1 < len(f) {
+			if p, err := netip.ParsePrefix(ip.String() + "/" + f[index+1]); err == nil {
 				result[name] = append(result[name], interfaceAddress{ip, p})
 			}
 		}

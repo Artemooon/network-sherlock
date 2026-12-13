@@ -5,6 +5,7 @@ import SwiftUI
 struct Workbench: View {
     @ObservedObject var monitor: Monitor
     @State private var showConsent = false
+    @State private var expectedProtocol = "Not specified"
 
     private var readings: DashboardReadings {
         DashboardReadings(watch: monitor.watchReport, activity: monitor.snapshotReport,
@@ -21,6 +22,7 @@ struct Workbench: View {
             VStack(alignment: .leading, spacing: 20) {
                 header
                 statusCards
+                vpnVerification
                 watchControls
                 result
                 activityPanel
@@ -84,7 +86,9 @@ struct Workbench: View {
             .accessibilityHidden(true)
             Text(label).font(.headline)
             Text(card?.title ?? "Unchecked").font(.title3.weight(.semibold))
-            if let at = observation.previousAt {
+            if id == "vpn", let at = readings.local?.at {
+                Text("Sampled \(dateTime(at))").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            } else if let at = observation.previousAt {
                 Text("Last checked \(clockTime(at))").font(.caption.weight(.medium)).foregroundStyle(.secondary)
             }
             Text(card?.detail ?? "Start watching for a current reading.")
@@ -99,6 +103,39 @@ struct Workbench: View {
             RoundedRectangle(cornerRadius: 12).strokeBorder(color.opacity(0.24))
         }
         .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private var vpnVerification: some View {
+        if !monitor.demo || readings.local?.vpnVerification != nil {
+            DisclosureGroup("VPN verification") {
+                VStack(alignment: .leading, spacing: 10) {
+                    if !monitor.demo {
+                        Toggle("Inspect WireGuard peers using local wg", isOn: $monitor.inspectWireGuard)
+                            .disabled(monitor.running || monitor.sampleInFlight || monitor.takingSnapshot)
+                        Text("Opt-in for future watches and activity refreshes. The wg utility may remove stale local interface sockets.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Picker("Expected protocol", selection: $expectedProtocol) {
+                            ForEach(["Not specified", "NordLynx", "WireGuard"], id: \.self) { Text($0).tag($0) }
+                        }
+                        Text("NordVPN: check Settings → General → VPN Protocol. WireGuard app: open the active tunnel and check the peer’s Last Handshake Time. Your selection records an expectation only. No keys or logs are needed.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let report = readings.local, let verification = report.vpnVerification {
+                        Text("Sampled \(dateTime(report.at))")
+                            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                        Text("Handshake ages refer to the observation within this sample. Retained values are historical.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Text(verification.note).font(.caption).foregroundStyle(.secondary)
+                        evidenceRows(verification.rows)
+                    } else {
+                        Text("Start watching or refresh activity to collect VPN evidence.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.top, 6)
+            }
+        }
     }
 
     @ViewBuilder
@@ -354,6 +391,10 @@ struct Workbench: View {
         let recoveryLabel = incident.kind == "reported" ? "Recovery reported" : "Signal restored"
         let recovered = incident.recovered.map { " · \(recoveryLabel) \(clockTime($0))" } ?? ""
         return Text(first + report + recovered).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+    }
+
+    private func dateTime(_ date: Date) -> String {
+        date.formatted(.dateTime.month(.abbreviated).day().hour().minute().second())
     }
 
     private func clockTime(_ date: Date) -> String {

@@ -77,25 +77,31 @@ func run(parent context.Context, path string, args ...string) commandResult {
 	return commandResult{output: stdout.String(), stderr: stderr.String(), ok: err == nil, noOutputExit: codeOne}
 }
 
-func Collect(ctx context.Context, full, probe bool, capture *Capture, marked bool) Report {
-	return collect(ctx, run, full, probe, capture, marked)
+func Collect(ctx context.Context, full, probe, inspectWG bool, capture *Capture, marked bool) Report {
+	var tool string
+	if inspectWG && ctx.Err() == nil {
+		tool = trustedWireGuardTool()
+	}
+	return collectWithVPN(ctx, run, full, probe, capture, marked, inspectWG, tool, collectProbes)
 }
 
 func collect(ctx context.Context, run runner, full, probe bool, capture *Capture, marked bool) Report {
+	return collectWithVPN(ctx, run, full, probe, capture, marked, false, "", collectProbes)
+}
+
+func collectWithVPN(ctx context.Context, run runner, full, probe bool, capture *Capture, marked, inspectWG bool, tool string, measure probeCollector) Report {
 	now := time.Now().UTC().Truncate(time.Second)
 	report := Report{Version: SchemaVersion, Mode: "live", At: now, Findings: []Finding{}}
 	sample := Sample{At: now, DNSResult: "off", VPN: "unknown"}
 	var table [2][]route
 	var tableOK [2]bool
-	var lookups = make([]routeLookup, len(routeTargets))
+	var window vpnWindow
+	service := vpnService{status: "unknown"}
 	var resolvers []resolver
 	var resolversOK bool
 	var inventory []Section
 	var neighborCache [2][]neighbor
 	var neighborOK [2]bool
-	var addresses map[string][]interfaceAddress
-	var localMACs map[string]string
-	var probeSection Section
 
 	task := func(wg *sync.WaitGroup, f func()) {
 		wg.Add(1)
@@ -106,14 +112,8 @@ func collect(ctx context.Context, run runner, full, probe bool, capture *Capture
 	}
 	var wg sync.WaitGroup
 	task(&wg, func() {
-		command := run(ctx, "/sbin/ifconfig", "-a")
-		if command.ok {
-			sample.Links, sample.LinksKnown = parseLinks(command.output)
-			addresses = interfaceAddresses(command.output)
-			if full {
-				localMACs = interfaceMACs(command.output)
-			}
-		}
+		window = observeVPNWindow(ctx, run, full, probe, tool, measure)
+		window.inspectRequested = inspectWG
 	})
 	for i, family := range []string{"IPv4", "IPv6"} {
 		task(&wg, func() {
@@ -121,16 +121,6 @@ func collect(ctx context.Context, run runner, full, probe bool, capture *Capture
 			if command.ok && strings.TrimSpace(command.stderr) == "" {
 				table[i], tableOK[i] = parseRoutes(command.output, family)
 			}
-		})
-	}
-	for i, target := range routeTargets {
-		task(&wg, func() {
-			command := run(ctx, "/sbin/route", "-n", "get", target.flag, target.host)
-			raw := command.stderr
-			if command.ok {
-				raw = command.output + "\n" + raw
-			}
-			lookups[i] = parseLookup(raw, target.family, target.host)
 		})
 	}
 	task(&wg, func() {
@@ -141,22 +131,19 @@ func collect(ctx context.Context, run runner, full, probe bool, capture *Capture
 	})
 	task(&wg, func() {
 		command := run(ctx, "/usr/sbin/scutil", "--nc", "list")
-		if command.ok {
-			sample.VPN = parseVPNServices(command.output)
+		if command.ok && strings.TrimSpace(command.stderr) == "" {
+			service = observedVPNService(command.output)
 		}
 	})
 	if full {
 		task(&wg, func() { inventory = readActivity(ctx, run) })
 		task(&wg, func() { neighborCache, neighborOK = readNeighbors(ctx, run) })
 	}
-	if probe {
-		task(&wg, func() {
-			probes, dns, section := collectProbes(ctx, run)
-			sample.Probes, sample.DNSResult, probeSection = probes, dns, section
-		})
-	}
 	wg.Wait()
 
+	sample.Probes, sample.DNSResult, sample.VPN = window.probes, window.dns, service.status
+	sample.Links, sample.LinksKnown = window.after.links, window.after.known
+	lookups, addresses := window.after.lookups, window.after.addresses
 	report.Sections = append(report.Sections, routesSection(&sample, table, tableOK, lookups))
 	report.Sections = append(report.Sections, resolverSection(&sample, resolvers, resolversOK))
 	sample.SelfAssigned = selfAssignedIPv4(sample, addresses)
@@ -164,14 +151,16 @@ func collect(ctx context.Context, run runner, full, probe bool, capture *Capture
 		report.Sections = append(report.Sections, section("ipv4-address", "IPv4 address assignment", "observed",
 			"An active LAN interface has a link-local IPv4 address and no usable sampled IPv4 route. Check local address assignment.", nil))
 	}
+	vpnCard, vpnSection := assessVPN(window, service, probe)
 	report.Cards = dashboard(sample, sample.VPN)
+	report.Cards[0], report.VPNVerification = vpnCard, &vpnSection
 	if probe {
-		report.Sections = append(report.Sections, probeSection)
+		report.Sections = append(report.Sections, window.probeSection)
 	} else {
 		report.Sections = append(report.Sections, section("probes", "Connectivity tests", "off", "External probes are off. Link and route information alone cannot measure internet access or latency.", nil))
 	}
 	if full {
-		devices, state := nearbyDevices(activeLAN(table, lookups, sample, addresses, localMACs), neighborCache, neighborOK, now)
+		devices, state := nearbyDevices(activeLAN(table, lookups, sample, addresses, window.after.localMACs), neighborCache, neighborOK, now)
 		report.NeighborState = &state
 		report.Sections = append(report.Sections, inventory...)
 		report.Sections = append(report.Sections, devices)
