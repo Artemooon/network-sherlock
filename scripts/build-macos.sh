@@ -33,7 +33,7 @@ for cpu in "${architectures[@]}"; do
   CGO_ENABLED=0 GOOS=darwin GOARCH="$goarch" go build -trimpath \
     -o "$stage/helper-$cpu" ./cmd/network-sherlock
   xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O \
-    -target "$cpu-apple-macosx13.0" -sdk "$sdk" "$root/macOS/NetworkSherlock.swift" \
+    -target "$cpu-apple-macosx13.0" -sdk "$sdk" "$root/macOS/NetworkSherlock.swift" "$root/macOS/Dashboard.swift" "$root/macOS/Readings.swift" \
     -o "$stage/gui-$cpu"
 done
 

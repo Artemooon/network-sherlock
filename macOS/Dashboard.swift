@@ -1,0 +1,362 @@
+import Foundation
+import SwiftUI
+
+@MainActor
+struct Workbench: View {
+    @ObservedObject var monitor: Monitor
+    @State private var showConsent = false
+
+    private var readings: DashboardReadings {
+        DashboardReadings(watch: monitor.watchReport, activity: monitor.snapshotReport,
+                          watching: monitor.running, demo: monitor.demo,
+                          activityWonLatestTie: monitor.activityWonLatestTie)
+    }
+
+    private var activity: Report? {
+        monitor.demo ? monitor.watchReport : monitor.snapshotReport
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                header
+                statusCards
+                watchControls
+                result
+                activityPanel
+                currentDetails
+            }
+            .frame(maxWidth: 1050, alignment: .leading)
+            .padding(24)
+            .frame(maxWidth: .infinity)
+        }
+        .confirmationDialog("Start external connectivity checks?", isPresented: $showConsent, titleVisibility: .visible) {
+            Button("Start Watching") { monitor.start(demo: false, probes: true) }
+            Button("Watch Without Checks") {
+                monitor.allowProbes = false
+                monitor.start(demo: false, probes: false)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Every 15 seconds, Network Sherlock checks TCP to 1.1.1.1:443, 8.8.8.8:443 and [2606:4700:4700::1111]:443, and asks macOS to look up one.one.one.one. The checks stop when you stop watching or close the app.")
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .center) {
+            Text("Network Sherlock").font(.title2.weight(.semibold))
+            Spacer()
+            if monitor.demo {
+                Label("Synthetic demo", systemImage: "play.rectangle")
+                    .foregroundStyle(Color.accentColor)
+            } else if let latest = readings.local {
+                Text("\(monitor.running ? "Updated" : "Last sample") \(clockTime(latest.at))")
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+        }
+        .font(.callout)
+    }
+
+    private var statusCards: some View {
+        HStack(alignment: .top, spacing: 12) {
+            signal("vpn", label: "VPN", symbol: "lock.shield")
+            signal("dns", label: "DNS", symbol: "magnifyingglass.circle")
+            signal("tcp", label: "TCP", symbol: "network")
+        }
+    }
+
+    private func signal(_ id: String, label: String, symbol: String) -> some View {
+        let observation = readings.card(id)
+        let card = observation.reading
+        let state = observation.previousAt == nil ? card?.state : nil
+        let color: Color = state == "good" ? .green : state == "bad" ? .red : .secondary
+        let badge = state == "good" ? "checkmark.circle.fill" :
+            state == "bad" ? "xmark.circle.fill" : "minus.circle"
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Image(systemName: symbol)
+                    .font(.system(size: 29, weight: .medium))
+                    .foregroundStyle(color)
+                Spacer()
+                Image(systemName: badge).foregroundStyle(color)
+            }
+            .accessibilityHidden(true)
+            Text(label).font(.headline)
+            Text(card?.title ?? "Unchecked").font(.title3.weight(.semibold))
+            if let at = observation.previousAt {
+                Text("Last checked \(clockTime(at))").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            }
+            Text(card?.detail ?? "Start watching for a current reading.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, minHeight: 120, alignment: .topLeading)
+        .padding(14)
+        .background(color.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12).strokeBorder(color.opacity(0.24))
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private var watchControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                if monitor.running {
+                    Button(monitor.demo ? "Stop Replay" : "Stop Watching") { monitor.stop() }
+                    if !monitor.demo {
+                        if monitor.watchReport?.capture?.active?.kind == "reported" {
+                            Button("Mark Recovered") { monitor.markRecovered() }
+                                .disabled(monitor.markPending)
+                        } else {
+                            Button("Mark Internet Down") { monitor.markDown() }
+                                .disabled(monitor.markPending || monitor.watchReport?.capture?.active != nil)
+                        }
+                    }
+                    Spacer()
+                    Label(monitor.demo ? "Replaying" : "Watching", systemImage: "clock")
+                        .foregroundStyle(.secondary)
+                } else if monitor.demo {
+                    Button("Exit Demo") { monitor.closeDemo() }.buttonStyle(.borderedProminent)
+                    Button("Replay") { monitor.start(demo: true, probes: false) }
+                        .disabled(monitor.sampleInFlight)
+                } else {
+                    Button("Start Watching") {
+                        if monitor.allowProbes {
+                            showConsent = true
+                        } else {
+                            monitor.start(demo: false, probes: false)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(monitor.sampleInFlight)
+                    Button("Replay Demo") { monitor.start(demo: true, probes: false) }
+                        .disabled(monitor.sampleInFlight)
+                    Spacer()
+                    Toggle("External checks", isOn: $monitor.allowProbes)
+                }
+            }
+            if !monitor.running && !monitor.demo && monitor.watchReport == nil {
+                Text("Start while the connection works, then use your apps as usual. Watching continues until you stop or close the app.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if monitor.markPending {
+                Text("Capturing your observation…").font(.callout).foregroundStyle(.secondary)
+            }
+            if let error = monitor.watchError {
+                Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var result: some View {
+        if let report = monitor.watchReport, let capture = report.capture {
+            VStack(alignment: .leading, spacing: 12) {
+                if let incident = capture.active ?? capture.recent?.last {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("What happened").font(.headline)
+                        Text(incident.title).font(.title2.weight(.semibold))
+                        incidentTime(incident)
+                        Text(incident.causes).foregroundStyle(.secondary)
+                        Text("Evidence").font(.headline)
+                        ForEach(Array(incident.evidence.prefix(4).enumerated()), id: \.offset) { _, evidence in
+                            Text(evidence).font(.callout)
+                        }
+                        Text("Try next").font(.headline)
+                        Text(incident.tryNext ?? "Keep watching to capture another interruption.")
+                        incidentComparison(incident)
+                    }
+                    .padding(15)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+                } else if let finding = report.findings.first {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(finding.title).font(.headline)
+                        Text(finding.detail).font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                let other = Array((capture.otherOpen ?? []).reversed())
+                if !other.isEmpty {
+                    incidentList("Other unresolved interruptions", incidents: other)
+                }
+                if let recent = capture.recent {
+                    let earlier = capture.active == nil ? Array(recent.dropLast()) : recent
+                    if !earlier.isEmpty {
+                        incidentList("Earlier interruptions", incidents: Array(earlier.reversed()))
+                    }
+                }
+                if let events = capture.timeline, !events.isEmpty {
+                    DisclosureGroup("Timeline · \(capture.count) samples") {
+                        ForEach(Array(events.reversed().enumerated()), id: \.offset) { _, event in
+                            LabeledContent(clockTime(event.at), value: event.title).font(.callout)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func incidentList(_ title: String, incidents: [Incident]) -> some View {
+        DisclosureGroup(title) {
+            ForEach(Array(incidents.enumerated()), id: \.offset) { _, incident in
+                DisclosureGroup(incident.title) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        incidentTime(incident)
+                        ForEach(Array(incident.evidence.prefix(4).enumerated()), id: \.offset) { _, item in
+                            Text(item).font(.callout)
+                        }
+                        incidentComparison(incident)
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+    }
+
+    private func incidentComparison(_ incident: Incident) -> some View {
+        let sampleLabel = incident.kind == "reported" ? "Sample at report" : "First measured failure"
+        return DisclosureGroup("Compare samples") {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 16) {
+                    comparison("Working", rows: incident.before)
+                    comparison(sampleLabel, rows: incident.first)
+                }
+                if let reportedSample = incident.reportedSample {
+                    DisclosureGroup("Sample at your report") {
+                        evidenceRows(reportedSample)
+                    }
+                }
+            }
+            .padding(.top, 8)
+        }
+    }
+
+    private var activityPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Divider()
+            HStack {
+                Text("App and LAN activity").font(.title3.weight(.semibold))
+                Spacer()
+                if let activity {
+                    Text("\(monitor.demo ? "Simulated" : "Sampled") \(clockTime(activity.at))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if !monitor.demo {
+                    Button(monitor.takingSnapshot ? "Sampling…" : "Refresh Activity") { monitor.refreshInventory() }
+                        .disabled(monitor.takingSnapshot)
+                }
+            }
+            if let error = monitor.snapshotError, !monitor.demo {
+                Text(error).font(.callout).foregroundStyle(.orange)
+            }
+            if let sections = activity?.sections {
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let active = sections.first(where: { $0.id == "activity" }) {
+                            activitySection(active, empty: "No active public-address TCP connections observed.")
+                        }
+                        if let pending = sections.first(where: { $0.id == "connecting" }), !pending.rows.isEmpty {
+                            activitySection(pending, empty: "")
+                        }
+                        if let retry = sections.first(where: { $0.id == "retransmits" }) {
+                            activitySection(retry, empty: "No TCP retransmissions observed in this sample.")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let lan = sections.first(where: { $0.id == "lan" }) {
+                            activitySection(lan, empty: "No neighbor IPs observed.")
+                        }
+                        if let change = sections.first(where: { $0.id == "gateway-note" }) {
+                            activitySection(change, empty: "")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+            } else {
+                Text("Take a local sample of recent TCP activity and neighboring IPs. Refreshing sends no test traffic.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var currentDetails: some View {
+        if let latest = readings.local {
+            DisclosureGroup("Current connection details") {
+                let visible = latest.sections.filter { ["routes", "dns", "probes", "ipv4-address"].contains($0.id) }
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(visible) { section in
+                        activitySection(section, empty: "")
+                    }
+                    if let previous = readings.priorChecks {
+                        Divider()
+                        Text("Last external checks · \(clockTime(previous.at))")
+                            .font(.headline)
+                        evidenceRows(previous.section.rows)
+                    }
+                }
+                .padding(.top, 8)
+            }
+            .padding(.vertical, 3)
+        }
+    }
+
+    private func activitySection(_ section: EvidenceSection, empty: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(section.title).font(.headline)
+            Text(section.note)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if section.rows.isEmpty, section.status != "unavailable", !empty.isEmpty {
+                Text(empty).font(.callout).foregroundStyle(.secondary)
+            }
+            evidenceRows(Array(section.rows.prefix(6)))
+            if section.rows.count > 6 {
+                DisclosureGroup("Show \(section.rows.count - 6) more") {
+                    evidenceRows(Array(section.rows.dropFirst(6)))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func evidenceRows(_ rows: [EvidenceRow]) -> some View {
+        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+            HStack(alignment: .top, spacing: 8) {
+                Text(row.label).fontWeight(.medium)
+                Spacer()
+                Text(row.value).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+            }
+            .font(.callout)
+            .textSelection(.enabled)
+        }
+    }
+
+    private func comparison(_ title: String, rows: [EvidenceRow]?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.callout.weight(.semibold))
+            if let rows { evidenceRows(rows) }
+            else { Text("No working sample available.").font(.callout).foregroundStyle(.secondary) }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    private func incidentTime(_ incident: Incident) -> some View {
+        let observed = incident.kind == "reported" ? "Reported" : "Measured"
+        let first = "\(observed) \(clockTime(incident.at))"
+        let report = incident.reportedAt.map { " · Reported \(clockTime($0))" } ?? ""
+        let recoveryLabel = incident.kind == "reported" ? "Recovery reported" : "Signal restored"
+        let recovered = incident.recovered.map { " · \(recoveryLabel) \(clockTime($0))" } ?? ""
+        return Text(first + report + recovered).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+    }
+
+    private func clockTime(_ date: Date) -> String {
+        date.formatted(.dateTime.hour().minute().second())
+    }
+}

@@ -2,10 +2,10 @@ package diagnostics
 
 import (
 	"bufio"
-	"fmt"
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -21,6 +21,9 @@ type route struct {
 }
 
 func parseRoutes(raw, family string) ([]route, bool) {
+	if strings.TrimSpace(raw) == "Routing tables" {
+		return nil, true
+	}
 	var result []route
 	headerSeen := false
 	interfaceColumn := -1
@@ -78,9 +81,9 @@ func parseLookup(raw, family, target string) routeLookup {
 	}
 	result.Gateway = fields["gateway"]
 	result.Interface = fields["interface"]
-	flags := strings.Split(strings.Trim(fields["flags"], "<>"), ",")
+	flags := strings.Split(strings.Trim(strings.ReplaceAll(fields["flags"], " ", ""), "<>"), ",")
 	result.Status = "selected"
-	if !strings.Contains(","+strings.Join(flags, ",")+",", ",UP,") {
+	if !slices.Contains(flags, "UP") {
 		result.Status = "no route"
 	}
 	for _, flag := range flags {
@@ -312,12 +315,4 @@ func tunnelInterface(name string) bool {
 		}
 	}
 	return false
-}
-
-func socketRow(item socket) Row {
-	details := []string{item.Protocol, item.Family, item.Endpoint, item.State}
-	if item.Bind != "" {
-		details = append(details, item.Bind)
-	}
-	return Row{fmt.Sprintf("%s · PID %s", item.Process, item.PID), strings.TrimSpace(strings.Join(details, " "))}
 }

@@ -66,6 +66,7 @@ func TestWatchCollectionIsLocalAndLightweight(t *testing.T) {
 		"/sbin/route -n get -inet 1.1.1.1":               f["lookup4"],
 		"/sbin/route -n get -inet 8.8.8.8":               f["lookup4"],
 		"/sbin/route -n get -inet6 2606:4700:4700::1111": f["lookup6"],
+		"/usr/sbin/scutil --nc list":                     "Available network connection services in the current set (*=enabled):\n",
 		"/usr/sbin/scutil --dns":                         f["resolvers"],
 	}
 	run := func(_ context.Context, path string, args ...string) commandResult {
@@ -78,10 +79,10 @@ func TestWatchCollectionIsLocalAndLightweight(t *testing.T) {
 	}
 	capture := &Capture{}
 	report := collect(context.Background(), run, false, false, capture, false)
-	if capture.Working == nil || capture.Active != nil || len(report.Sections) != 4 {
+	if capture.Working == nil || capture.Active != nil || len(report.Sections) != 3 {
 		t.Fatalf("unexpected report: %#v", report)
 	}
-	if report.Sections[3].Status != "off" {
+	if report.Sections[2].Status != "off" {
 		t.Fatal("external checks should be off")
 	}
 	delete(replies, "/usr/sbin/scutil --dns")
@@ -91,7 +92,7 @@ func TestWatchCollectionIsLocalAndLightweight(t *testing.T) {
 		return commandResult{output: output, ok: ok}
 	}
 	report = collect(context.Background(), silentRun, false, false, capture, false)
-	if capture.Active != nil || report.Sections[0].Status != "partial" || report.Sections[2].Status != "unavailable" {
+	if capture.Active != nil || report.Sections[0].Status != "partial" || report.Sections[1].Status != "unavailable" {
 		t.Fatalf("collector failure caused an invalid observation: %#v", report)
 	}
 }
