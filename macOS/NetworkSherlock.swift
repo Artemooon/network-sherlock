@@ -2,57 +2,10 @@ import AppKit
 import Foundation
 import SwiftUI
 
-enum Helper {
-    enum Failure: LocalizedError {
-        case missing, failed, invalid
-
-        var errorDescription: String? {
-            switch self {
-            case .missing: return "The diagnostics helper is missing from the app bundle."
-            case .failed: return "The diagnostics helper exited before producing a sample."
-            case .invalid: return "The diagnostics helper returned an incompatible sample."
-            }
-        }
-    }
-
-    static func run(_ arguments: [String], state: Data = Data()) throws -> (Report, Data) {
-        guard let executable = Bundle.main.url(forAuxiliaryExecutable: "network-sherlock") else {
-            throw Failure.missing
-        }
-        let process = Process()
-        let input = Pipe()
-        let output = Pipe()
-        process.executableURL = executable
-        process.arguments = arguments
-        process.standardInput = input
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        defer {
-            if process.isRunning {
-                process.terminate()
-            }
-        }
-        try input.fileHandleForWriting.write(contentsOf: state)
-        try input.fileHandleForWriting.close()
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw Failure.failed }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard let report = try? decoder.decode(Report.self, from: data), report.version == 1 else {
-            throw Failure.invalid
-        }
-        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        let stateKey = arguments.contains("-inventory") ? "neighbor_state" : "capture"
-        guard let capture = object?[stateKey] else { return (report, Data()) }
-        return (report, try JSONSerialization.data(withJSONObject: capture))
-    }
-}
-
 @MainActor
 final class Monitor: ObservableObject {
     @Published var allowProbes = true
+    @Published var inspectWireGuard = false
     @Published private(set) var running = false
     @Published private(set) var sampleInFlight = false
     @Published private(set) var demo = false
@@ -65,6 +18,7 @@ final class Monitor: ObservableObject {
     @Published private(set) var snapshotError: String?
 
     private var watchTask: Task<Void, Never>?
+    private var inventoryTask: Task<Void, Never>?
     private var intervalWait: Task<Void, Never>?
     private var neighborState = Data()
     private var recoveryPending = false
@@ -77,6 +31,7 @@ final class Monitor: ObservableObject {
         recoveryPending = false
         watchReport = nil
         watchError = nil
+        let inspect = !demo && inspectWireGuard
         watchTask = Task {
             let clock = ContinuousClock()
             var state = Data()
@@ -96,8 +51,9 @@ final class Monitor: ObservableObject {
                 let mark = markPending
                 let recovery = recoveryPending
                 var arguments = ["-watch"]
-                if demo { arguments.append("-demo") }
+                if demo { arguments.append("-demo-vpn") }
                 if probes { arguments.append("-probe") }
+                if inspect { arguments.append("-inspect-wg") }
                 if mark { arguments.append(recovery ? "-mark-up" : "-mark-down") }
                 let input = state
                 let request = arguments
@@ -105,13 +61,15 @@ final class Monitor: ObservableObject {
                 do {
                     sampleInFlight = true
                     defer { sampleInFlight = false }
+                    let cancellation = HelperProcess()
                     let sample = Task.detached(priority: .userInitiated) {
                         try Task.checkCancellation()
-                        return try Helper.run(request, state: input)
+                        return try Helper.run(request, state: input, cancellation: cancellation)
                     }
                     let (report, next) = try await withTaskCancellationHandler {
                         try await sample.value
                     } onCancel: {
+                        cancellation.cancel()
                         sample.cancel()
                     }
                     guard !Task.isCancelled else { return }
@@ -143,6 +101,12 @@ final class Monitor: ObservableObject {
         running = false
     }
 
+    func close() {
+        stop()
+        inventoryTask?.cancel()
+        inventoryTask = nil
+    }
+
     func markDown() {
         guard running, !demo, watchReport?.capture?.active == nil else { return }
         recoveryPending = false
@@ -168,17 +132,29 @@ final class Monitor: ObservableObject {
         guard !takingSnapshot, !demo else { return }
         takingSnapshot = true
         snapshotError = nil
-        Task {
+        let inspect = inspectWireGuard
+        inventoryTask = Task {
             defer { takingSnapshot = false }
             do {
                 let previous = neighborState
-                let (report, next) = try await Task.detached(priority: .userInitiated) {
-                    try Helper.run(["-inventory", "-neighbor-state"], state: previous)
-                }.value
+                let arguments = ["-inventory", "-neighbor-state"] + (inspect ? ["-inspect-wg"] : [])
+                let cancellation = HelperProcess()
+                let sample = Task.detached(priority: .userInitiated) {
+                    try Task.checkCancellation()
+                    return try Helper.run(arguments, state: previous, cancellation: cancellation)
+                }
+                let (report, next) = try await withTaskCancellationHandler {
+                    try await sample.value
+                } onCancel: {
+                    cancellation.cancel()
+                    sample.cancel()
+                }
+                guard !Task.isCancelled else { return }
                 activityWonLatestTie = true
                 snapshotReport = report
                 neighborState = next
             } catch {
+                guard !Task.isCancelled else { return }
                 snapshotError = error.localizedDescription
             }
         }
@@ -187,7 +163,11 @@ final class Monitor: ObservableObject {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    var onTerminate: (() -> Void)?
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationWillTerminate(_ notification: Notification) {
+        onTerminate?()
+    }
 }
 
 @main
@@ -200,7 +180,10 @@ struct NetworkSherlockApp: App {
         Window("Network Sherlock", id: "main") {
             Workbench(monitor: monitor)
                 .frame(minWidth: 710, minHeight: 550)
-                .onDisappear { monitor.stop() }
+                .onAppear {
+                    delegate.onTerminate = { [weak monitor = monitor] in monitor?.close() }
+                }
+                .onDisappear { monitor.close() }
         }
         .defaultSize(width: 920, height: 760)
     }

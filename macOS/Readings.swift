@@ -9,10 +9,12 @@ struct Report: Decodable {
     let sections: [EvidenceSection]
     let capture: Capture?
     let demoComplete: Bool?
+    var vpnVerification: EvidenceSection? = nil
 
     enum CodingKeys: String, CodingKey {
         case version, mode, at, findings, cards, sections, capture
         case demoComplete = "demo_complete"
+        case vpnVerification = "vpn_verification"
     }
 }
 

@@ -5,15 +5,16 @@ import "time"
 const SchemaVersion = 1
 
 type Report struct {
-	Version       int            `json:"version"`
-	Mode          string         `json:"mode"`
-	At            time.Time      `json:"at"`
-	Findings      []Finding      `json:"findings"`
-	Cards         []Card         `json:"cards"`
-	NeighborState *NeighborState `json:"neighbor_state,omitempty"`
-	Sections      []Section      `json:"sections"`
-	Capture       *Capture       `json:"capture,omitempty"`
-	DemoComplete  bool           `json:"demo_complete,omitempty"`
+	Version         int            `json:"version"`
+	Mode            string         `json:"mode"`
+	At              time.Time      `json:"at"`
+	Findings        []Finding      `json:"findings"`
+	Cards           []Card         `json:"cards"`
+	VPNVerification *Section       `json:"vpn_verification,omitempty"`
+	NeighborState   *NeighborState `json:"neighbor_state,omitempty"`
+	Sections        []Section      `json:"sections"`
+	Capture         *Capture       `json:"capture,omitempty"`
+	DemoComplete    bool           `json:"demo_complete,omitempty"`
 }
 
 type Finding struct {
