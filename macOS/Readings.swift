@@ -57,6 +57,12 @@ struct Capture: Decodable {
     }
 }
 
+struct IncidentObservation: Decodable {
+    let at: Date
+    let rows: [EvidenceRow]
+    let note: String
+}
+
 struct Incident: Decodable {
     let at: Date
     let recovered: Date?
@@ -69,12 +75,47 @@ struct Incident: Decodable {
     let evidence: [String]
     let causes: String
     let tryNext: String?
+    var dualIPv4: Bool? = nil
+    var beforeAt: Date? = nil
+    var beforeLabel: String? = nil
+    var during: [IncidentObservation]? = nil
+    var omittedChanges: Int? = nil
+    var lastAt: Date? = nil
+    var lastPositive: String? = nil
+    var after: [EvidenceRow]? = nil
+    var failureSamples: Int? = nil
+    var lastFailureAt: Date? = nil
+    var workingBefore: [EvidenceRow]? = nil
+    var workingBeforeAt: Date? = nil
 
     enum CodingKeys: String, CodingKey {
         case at, recovered, kind, before, first, title, evidence, causes
         case tryNext = "try_next"
         case reportedAt = "reported_at"
         case reportedSample = "reported_sample"
+        case dualIPv4 = "dual_ipv4"
+        case beforeAt = "before_at"
+        case beforeLabel = "before_label"
+        case during
+        case omittedChanges = "omitted_changes"
+        case lastAt = "last_at"
+        case lastPositive = "last_positive"
+        case after
+        case failureSamples = "failure_samples"
+        case lastFailureAt = "last_failure_at"
+        case workingBefore = "working_before"
+        case workingBeforeAt = "working_before_at"
+    }
+}
+
+extension Capture {
+    var featured: Incident? {
+        // Preserve the latest recovered dual-target outage when an older
+        // route-only signal (e.g. IPv6) remains unresolved.
+        if let active, active.dualIPv4 == true { return active }
+        if let dual = recent?.last(where: { $0.dualIPv4 == true }),
+           let active, active.at < dual.at { return dual }
+        return active ?? recent?.last
     }
 }
 

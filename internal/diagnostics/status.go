@@ -48,26 +48,38 @@ func dashboard(sample Sample, vpn string) []Card {
 	}
 
 	tcpCard := Card{"tcp", "neutral", "Unchecked", "External checks are off."}
-	var success, failed int
+	var success, failed, noIPv6Route int
 	var fastest int64
 	for _, p := range sample.Probes {
+		// Absent IPv6 provisioning is not evidence of a failing relevant
+		// Internet path. A successful IPv6 TCP result is still a real result.
+		path := pathFor(sample, probeHost(p.Target))
+		if path.Family == "IPv6" && path.Status == "no route" && p.Result != "success" {
+			noIPv6Route++
+			continue
+		}
 		switch p.Result {
 		case "success":
 			if success == 0 || p.Millis < fastest {
 				fastest = p.Millis
 			}
 			success++
-		case "failed":
+		case "failed", timeoutResult, unreachableHost, unreachableNetwork, refusedResult, networkDown:
 			failed++
 		}
 	}
 	switch {
+	case strongIPv4Failure(sample):
+		tcpCard = Card{"tcp", "bad", "Both IPv4 checks failed", "Two literal IPv4 destinations failed. IPv6 results are separate."}
 	case success > 0:
-		tcpCard = Card{"tcp", "good", "Reachable", fmt.Sprintf("%d of %d targets reached · fastest %d ms", success, len(sample.Probes), fastest)}
+		tcpCard = Card{"tcp", "good", "Reachable", fmt.Sprintf("%d of %d targets reached · fastest %d ms", success, len(sample.Probes)-noIPv6Route, fastest)}
 	case failed > 0:
 		tcpCard = Card{"tcp", "bad", "Checks failed", fmt.Sprintf("%d TCP checks failed. See current details for individual targets.", failed)}
 	case sample.DNSResult != "off":
 		tcpCard = Card{"tcp", "neutral", "Unavailable", "No TCP check returned a result."}
+	}
+	if noIPv6Route > 0 {
+		tcpCard.Detail += " · IPv6 no route excluded"
 	}
 	return []Card{vpnCard, dnsCard, tcpCard}
 }
@@ -223,8 +235,8 @@ func tryNext(kind string, selfAssigned bool) string {
 	case "dns":
 		return "Check the configured resolver and VPN DNS settings. Try the same name in an affected app to see whether the failure is app-specific."
 	case "upstream":
-		return "Check whether another device on the same network also lost access. Review any VPN reconnect or captive portal around the same time."
+		return "Compare the dated local gateway, tunnel route and TCP/DNS evidence. Keep watching for recovery; outside-VPN reachability is not measured."
 	default:
-		return "Leave the watch running and compare the next interruption. Check whether several apps or another device are affected."
+		return "Leave the watch running and compare the next interruption with the captured local and TCP/DNS evidence."
 	}
 }
