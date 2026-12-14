@@ -6,6 +6,9 @@ import SwiftUI
 final class Monitor: ObservableObject {
     @Published var allowProbes = true
     @Published var inspectWireGuard = false
+    @Published var localGatewayCheck = false
+    @Published var directDNSCheck = false
+    @Published var siteChecks = true
     @Published private(set) var running = false
     @Published private(set) var sampleInFlight = false
     @Published private(set) var demo = false
@@ -32,6 +35,9 @@ final class Monitor: ObservableObject {
         watchReport = nil
         watchError = nil
         let inspect = !demo && inspectWireGuard
+        let gateway = !demo && probes && localGatewayCheck
+        let directDNS = !demo && probes && directDNSCheck
+        let sites = !demo && probes && siteChecks
         watchTask = Task {
             let clock = ContinuousClock()
             var state = Data()
@@ -54,6 +60,9 @@ final class Monitor: ObservableObject {
                 if demo { arguments.append("-demo-vpn") }
                 if probes { arguments.append("-probe") }
                 if inspect { arguments.append("-inspect-wg") }
+                if gateway { arguments.append("-local-gateway-check") }
+                if directDNS { arguments.append("-direct-dns-check") }
+                if sites { arguments.append("-site-checks") }
                 if mark { arguments.append(recovery ? "-mark-up" : "-mark-down") }
                 let input = state
                 let request = arguments
