@@ -173,15 +173,23 @@ func counter(raw string) (uint64, bool) {
 	return n, err == nil
 }
 
-func processName(raw string) string {
+// nettop identifies process summaries by name.PID. PID zero is the
+// kernel_task process, not a missing PID or a connection row.
+func processIdentity(raw string) (string, int, bool) {
 	i := strings.LastIndexByte(raw, '.')
-	if i < 1 || strings.ContainsAny(raw, "<>:") {
-		return ""
+	if i < 1 || len(raw) > 256 || strings.ContainsAny(raw, "<>:\r\n\t") {
+		return "", 0, false
 	}
-	if pid, err := strconv.Atoi(raw[i+1:]); err == nil && pid > 0 {
-		return raw[:i]
+	pid, err := strconv.ParseUint(raw[i+1:], 10, 31)
+	if err != nil || (pid == 0 && raw[:i] != "kernel_task") {
+		return "", 0, false
 	}
-	return ""
+	return raw[:i], int(pid), true
+}
+
+func processName(raw string) string {
+	name, _, _ := processIdentity(raw)
+	return name
 }
 
 func nettopPeer(field string) (netip.Addr, bool) {
