@@ -312,10 +312,11 @@ func positiveEvidence(s Sample) bool {
 	if successfulDirect(s) || s.Underlay != nil && s.Underlay.GatewayCheck == "replied" {
 		return true
 	}
-	if s.Resolver != nil && strings.Contains(s.Resolver.Direct, "response") && !strings.Contains(s.Resolver.Direct, "unavailable") {
+	if s.Resolver != nil && s.Resolver.UDPResponded {
 		return true
 	}
-	return slices.ContainsFunc(s.Sites, func(site SiteCheck) bool { return site.TCP == "success" })
+	return slices.ContainsFunc(s.Sites, func(site SiteCheck) bool { return site.TCP == "success" }) ||
+		slices.ContainsFunc(s.HTTP3, func(check HTTP3Check) bool { return check.State == "Responded" })
 }
 
 func positivePoint(s Sample) string {
@@ -325,8 +326,11 @@ func positivePoint(s Sample) string {
 	if summary := siteSummary(s.Sites); strings.Contains(summary, "positive evidence") || strings.Contains(summary, "TCP handshake reached") || strings.Contains(summary, "Some TCP paths reached") {
 		return summary
 	}
-	if s.Resolver != nil && strings.Contains(s.Resolver.Direct, "response") && !strings.Contains(s.Resolver.Direct, "unavailable") {
-		return "Positive DNS response from the configured resolver (not a site or Internet health test)."
+	if slices.ContainsFunc(s.HTTP3, func(check HTTP3Check) bool { return check.State == "Responded" }) {
+		return "An HTTP/3 destination replied over UDP."
+	}
+	if s.Resolver != nil && s.Resolver.UDPResponded {
+		return "The configured resolver replied over UDP. See DNS details for the response code."
 	}
 	if s.Underlay != nil && s.Underlay.GatewayCheck == "replied" {
 		return "Positive local response: the gateway answered ICMP during this sample (LAN only)."

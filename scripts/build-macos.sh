@@ -8,7 +8,7 @@ fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
-command -v go >/dev/null || { echo "Install Go 1.23 or later." >&2; exit 1; }
+command -v go >/dev/null || { echo "Install Go 1.26 or later." >&2; exit 1; }
 sdk="$(xcrun --sdk macosx --show-sdk-path)"
 arch="${1:-$(uname -m)}"
 case "$arch" in

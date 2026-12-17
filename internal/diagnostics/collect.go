@@ -149,21 +149,23 @@ func collectWithVPN(ctx context.Context, run runner, full, probe bool, capture *
 	report.Sections = append(report.Sections, resolverSection(&sample, resolvers, resolversOK))
 	var resolverWork sync.WaitGroup
 	var siteResults []SiteCheck
+	var http3Results []HTTP3Check
 	if capture != nil {
 		sample.SiteStatus = "Off"
 		if sites {
 			sample.SiteStatus = "Not sampled — incident only"
 		}
-		if sites && (capture.wantsDNSComparison(sample) || marked) {
+		if probe && sites && (capture.wantsDNSComparison(sample) || marked) {
 			sample.SiteStatus = "Sampled; each checked stage listed separately"
 			task(&resolverWork, func() { siteResults = collectSites(ctx, run, window, service) })
+			task(&resolverWork, func() { http3Results = collectHTTP3(ctx, run, window, service) })
 		}
 		resolver := observeResolver(ctx, run, resolvers, resolversOK, probe)
-		if directDNS {
+		if probe && directDNS {
 			resolver.Direct = "not sampled — incident-only comparison"
 			if capture.wantsDNSComparison(sample) || marked {
 				candidate := resolver
-				task(&resolverWork, func() { resolver.Direct = compareResolver(ctx, run, candidate, window, service) })
+				task(&resolverWork, func() { resolver.Direct, resolver.UDPResponded = compareResolver(ctx, run, candidate, window, service) })
 			}
 		}
 		sample.Resolver = &resolver
@@ -200,14 +202,16 @@ func collectWithVPN(ctx context.Context, run runner, full, probe bool, capture *
 	}
 
 	resolverWork.Wait()
-	sample.Sites = siteResults
+	sample.Sites, sample.HTTP3 = siteResults, http3Results
 	if sample.Resolver != nil {
 		report.Sections[1].Rows = resolverRows(sample.Resolver)
 	}
 	report.Cards = dashboard(sample, sample.VPN)
 	report.TCPMeasured = hasMeasuredTCP(sample)
+	report.UDP, report.UDPState = udpSummary(sample), udpState(sample)
 	report.Cards[0], report.VPNVerification = vpnCard, &vpnSection
 	combined := combinedProbeEvidence(sample, window, report.Sections[0], probe)
+	combined.Rows = append(combined.Rows, udpRows(sample)...)
 	report.ProbeEvidence = &combined
 	if probe {
 		report.Sections = append(report.Sections, window.probeSection)

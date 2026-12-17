@@ -147,7 +147,9 @@ func demo(capture *Capture, extendedVPN bool) (Report, error) {
 	if extendedVPN {
 		window.probeSection = report.Sections[2]
 		combined := combinedProbeEvidence(sample, window, report.Sections[0], true)
+		combined.Rows = append(combined.Rows, udpRows(sample)...)
 		report.ProbeEvidence = &combined
+		report.UDP, report.UDPState = udpSummary(sample), udpState(sample)
 		traffic := syntheticTraffic(stage)
 		report.Traffic = &traffic
 	}
@@ -230,7 +232,7 @@ func syntheticOfflineSample(sample Sample, stage string) Sample {
 		if question, err := dnsQuestion(); err == nil {
 			reply := slices.Clone(question)
 			reply[2], reply[3] = 0x81, 0x82
-			sample.Resolver.Direct = dnsReply(question, reply)
+			sample.Resolver.Direct, sample.Resolver.UDPResponded = dnsReply(question, reply)
 		}
 		sample.Sites = []SiteCheck{
 			{Domain: "github.com", DNS: "timed out", Route: "skipped", TCP: "skipped", TLS: "skipped"},
@@ -297,6 +299,10 @@ func syntheticProgressiveSample(sample Sample, stage string) Sample {
 		}
 	}
 	if stage == "progressive-outage" {
+		sample.HTTP3 = []HTTP3Check{
+			{Host: http3Targets[0], State: "Responded", Detail: "HTTP/3 status 200"},
+			{Host: http3Targets[1], State: "Timed out", Detail: "QUIC handshake"},
+		}
 		sample.DNSResult = "timed out"
 	}
 	return sample
