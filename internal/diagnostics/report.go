@@ -10,6 +10,11 @@ type Report struct {
 	At              time.Time      `json:"at"`
 	Findings        []Finding      `json:"findings"`
 	Cards           []Card         `json:"cards"`
+	UDPState        string         `json:"udp_state,omitempty"`
+	UDP             string         `json:"udp,omitempty"`
+	TCPMeasured     bool           `json:"tcp_measured,omitempty"`
+	Traffic         *TrafficReport `json:"traffic,omitempty"`
+	ProbeEvidence   *Section       `json:"probe_evidence,omitempty"`
 	VPNVerification *Section       `json:"vpn_verification,omitempty"`
 	NeighborState   *NeighborState `json:"neighbor_state,omitempty"`
 	Sections        []Section      `json:"sections"`

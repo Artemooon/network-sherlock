@@ -40,36 +40,70 @@ func dashboard(sample Sample, vpn string) []Card {
 	case "off":
 		dnsCard = Card{"dns", "neutral", "Unchecked", "External checks are off."}
 	case "success":
-		dnsCard = Card{"dns", "good", "Resolved", "The system resolved " + dnsName + ". The result may be cached."}
+		dnsCard = Card{"dns", "good", "Resolving", "System lookup returned an address; cache possible."}
 	case "failed":
-		dnsCard = Card{"dns", "bad", "Lookup failed", "The system returned no address for " + dnsName + "."}
+		dnsCard = Card{"dns", "bad", "Lookup failed", "System lookup returned no address."}
 	case "timed out":
 		dnsCard = Card{"dns", "bad", "Lookup timed out", "The system lookup exceeded the sampling deadline."}
 	}
 
 	tcpCard := Card{"tcp", "neutral", "Unchecked", "External checks are off."}
-	var success, failed int
-	var fastest int64
-	for _, p := range sample.Probes {
-		switch p.Result {
-		case "success":
-			if success == 0 || p.Millis < fastest {
-				fastest = p.Millis
+	if len(sample.Probes) > 0 || sample.DNSResult != "off" {
+		var passed, failed int
+		for _, target := range ipv4Checks {
+			switch probeResult(sample, target) {
+			case "success":
+				passed++
+			case "failed":
+				failed++
 			}
-			success++
-		case "failed":
-			failed++
+		}
+		detail := fmt.Sprintf("%d/%d checks passed", passed, len(ipv4Checks))
+		if failed > 0 {
+			detail += fmt.Sprintf(" · %d failed", failed)
+		}
+		if missing := len(ipv4Checks) - passed - failed; missing > 0 {
+			detail += fmt.Sprintf(" · %d unavailable", missing)
+		}
+		tcpCard = Card{"tcp", "neutral", "IPv4 unavailable", detail}
+		switch {
+		case passed == len(ipv4Checks):
+			tcpCard.State, tcpCard.Title = "good", "IPv4 reachable"
+		case failed == len(ipv4Checks):
+			tcpCard.State, tcpCard.Title = "bad", "Both IPv4 checks failed"
+		case passed > 0 && failed > 0:
+			tcpCard.Title = "IPv4 partly reachable"
+		case passed > 0:
+			tcpCard.Title = "IPv4 partly checked"
+		case failed > 0:
+			tcpCard.State, tcpCard.Title = "bad", "IPv4 check failed"
+		}
+		const ipv6Host = "2606:4700:4700::1111"
+		ipv6 := probeResult(sample, "["+ipv6Host+"]:443")
+		switch {
+		case ipv6 == "success":
+			tcpCard.Detail += " · IPv6 reached"
+		case pathFor(sample, ipv6Host).Status == "no route":
+			tcpCard.Detail += " · IPv6 no route (not counted)"
+		case ipv6 == "failed":
+			tcpCard.Detail += " · IPv6 TCP check failed"
 		}
 	}
-	switch {
-	case success > 0:
-		tcpCard = Card{"tcp", "good", "Reachable", fmt.Sprintf("%d of %d targets reached · fastest %d ms", success, len(sample.Probes), fastest)}
-	case failed > 0:
-		tcpCard = Card{"tcp", "bad", "Checks failed", fmt.Sprintf("%d TCP checks failed. See current details for individual targets.", failed)}
-	case sample.DNSResult != "off":
-		tcpCard = Card{"tcp", "neutral", "Unavailable", "No TCP check returned a result."}
-	}
+
 	return []Card{vpnCard, dnsCard, tcpCard}
+}
+
+func hasMeasuredTCP(sample Sample) bool {
+	for _, p := range sample.Probes {
+		path := pathFor(sample, probeHost(p.Target))
+		if path.Family == "IPv6" && path.Status == "no route" && p.Result != "success" {
+			continue
+		}
+		if p.Result == "success" || measuredFailure(p.Result) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseVPNServices(raw string) string {
@@ -87,7 +121,14 @@ func parseVPNServices(raw string) string {
 			continue
 		}
 		kind := fields[2]
-		tag := strings.FieldsFunc(fields[len(fields)-1], func(r rune) bool { return r == '[' || r == ':' || r == ']' })
+		last := fields[len(fields)-1]
+		var tag []string
+		if strings.HasPrefix(last, "[") && strings.HasSuffix(last, "]") {
+			tag = strings.Split(strings.Trim(last, "[]"), ":")
+			if len(tag) > 0 {
+				kind = tag[0]
+			}
+		}
 		isLegacyVPN := kind == "PPP" && len(tag) == 2 && tag[0] == "PPP" &&
 			(tag[1] == "L2TP" || tag[1] == "PPTP")
 		if kind != "VPN" && kind != "IPSec" && !isLegacyVPN {
@@ -223,8 +264,8 @@ func tryNext(kind string, selfAssigned bool) string {
 	case "dns":
 		return "Check the configured resolver and VPN DNS settings. Try the same name in an affected app to see whether the failure is app-specific."
 	case "upstream":
-		return "Check whether another device on the same network also lost access. Review any VPN reconnect or captive portal around the same time."
+		return "Compare the dated local gateway, tunnel route and TCP/DNS evidence. Keep watching for recovery; outside-VPN reachability is not measured."
 	default:
-		return "Leave the watch running and compare the next interruption. Check whether several apps or another device are affected."
+		return "Leave the watch running and compare the next interruption with the captured local and TCP/DNS evidence."
 	}
 }
