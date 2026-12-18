@@ -51,10 +51,10 @@ struct Workbench: View {
             message += " Optional local echo to one identified on-link private IPv4 gateway at first failure and recovery."
         }
         if monitor.directDNSCheck {
-            message += " On an incident: one direct one.one.one.one A query to the identified configured resolver, no fallback."
+            message += " On an incident: one direct one.one.one.one A query to the identified configured resolver on a verified ordinary path or through a verified matching tunnel."
         }
         if monitor.siteChecks {
-            message += " On an incident: github.com, www.google.com and www.wikipedia.org system DNS, IPv4 route, TCP:443 and validated TLS. No HTTP."
+            message += " On an incident: github.com, www.google.com and www.wikipedia.org system DNS, IPv4 route, TCP:443 and validated TLS. Also one HTTP/3-only HEAD request over UDP:443 to cloudflare-dns.com at 1.1.1.1 and dns.google at 8.8.8.8, only through a verified matching tunnel. No redirects or TCP fallback."
         }
         return message + " No outside-VPN Internet test, uploads of diagnostic data, or browsing history."
     }
@@ -79,7 +79,7 @@ struct Workbench: View {
         HStack(alignment: .top, spacing: 12) {
             signal("vpn", label: "VPN", symbol: "lock.shield")
             signal("dns", label: "DNS", symbol: "magnifyingglass.circle")
-            signal("tcp", label: "TCP", symbol: "network")
+            internetCard
         }
     }
 
@@ -110,6 +110,7 @@ struct Workbench: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
         }
         .frame(maxWidth: .infinity, minHeight: 120, alignment: .topLeading)
         .padding(14)
@@ -118,6 +119,46 @@ struct Workbench: View {
             RoundedRectangle(cornerRadius: 12).strokeBorder(color.opacity(0.24))
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private var internetCard: some View {
+        let tcp = readings.card("tcp")
+        return VStack(alignment: .leading, spacing: 6) {
+            Image(systemName: "network")
+                .font(.system(size: 29, weight: .medium))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text("Internet").font(.headline)
+            transportLabel("TCP · " + (tcp.reading?.title ?? "Unchecked"),
+                           state: tcp.previousAt == nil ? tcp.reading?.state : nil)
+            if let at = tcp.previousAt {
+                Text("TCP last checked \(clockTime(at))")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            if let detail = tcp.reading?.detail {
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            transportLabel("UDP · " + (readings.local?.udp ?? "Not tested"),
+                           state: readings.local?.udpState)
+        }
+        .frame(maxWidth: .infinity, minHeight: 120, alignment: .topLeading)
+        .padding(14)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.secondary.opacity(0.24)) }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func transportLabel(_ title: String, state: String?) -> some View {
+        let symbol = state == "good" ? "checkmark.circle.fill" :
+            state == "bad" ? "xmark.circle.fill" : "minus.circle"
+        let color: Color = state == "good" ? .green : state == "bad" ? .red : .secondary
+        return Label {
+            Text(title).font(.caption.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
+        }
     }
 
     @ViewBuilder
@@ -206,9 +247,9 @@ struct Workbench: View {
                     .disabled(!monitor.allowProbes || monitor.sampleInFlight)
                 Text("Fixed one.one.one.one A query. Bypasses Mac resolver cache, not recursive cache. Skipped if VPN/route scope is uncertain.")
                     .font(.caption).foregroundStyle(.secondary)
-                Toggle("Compare three named HTTPS paths on an incident", isOn: $monitor.siteChecks)
+                Toggle("Compare named TCP/TLS and HTTP/3 paths on an incident", isOn: $monitor.siteChecks)
                     .disabled(!monitor.allowProbes || monitor.sampleInFlight)
-                Text("github.com, www.google.com, www.wikipedia.org · DNS, TCP and TLS only. No HTTP, no arbitrary site lookup.")
+                Text("github.com, www.google.com, www.wikipedia.org · DNS, TCP and TLS. HTTP/3-only UDP comparison with Cloudflare and Google on incident capture.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if monitor.markPending {

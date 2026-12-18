@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 type ResolverObservation struct {
@@ -18,6 +20,7 @@ type ResolverObservation struct {
 	Scope          string
 	Route          string
 	Direct         string
+	UDPResponded   bool `json:",omitempty"`
 	scopeInterface string
 	lookup         routeLookup
 	eligible       bool
@@ -120,50 +123,73 @@ func resolverRows(o *ResolverObservation) []Row {
 // Permit one fixed DNS question only if the same intended route is clear.
 // Tunnel use is accepted only when both IPv4 endpoint routes bracketing the
 // sample matched the resolver's tunnel. No direct physical fallback on a VPN.
-func compareResolver(ctx context.Context, run runner, o ResolverObservation, window vpnWindow, service vpnService) string {
+func compareResolver(ctx context.Context, run runner, o ResolverObservation, window vpnWindow, service vpnService) (string, bool) {
 	if !o.eligible {
-		return "skipped — resolver or scoped route not unambiguous (IPv4 only)"
+		return "skipped — resolver or scoped route not unambiguous (IPv4 only)", false
 	}
 	iface := o.lookup.Interface
-	tunnel := tunnelInterface(iface)
-	for _, endpoint := range ipv4Checks {
-		host := probeHost(endpoint)
-		a, b := window.before.lookup(host), window.after.lookup(host)
-		if a != b || b.Status != "selected" || b.Interface != iface ||
-			!window.before.hasInterface(iface) || !window.after.hasInterface(iface) {
-			return "skipped — resolver and sampled IPv4 route not matched"
-		}
-		if tunnel && !sameTunnelPath(window.before, window.after, host) {
-			return "skipped — tunnel changed or unavailable"
-		}
+	if !matchedProbeInterface(window, iface) {
+		return "skipped — resolver does not match both selected IPv4 routes", false
 	}
-	if !tunnel && (!lanInterface(iface) || (service.status != "none" && service.status != "disconnected") ||
-		o.scopeInterface != "" && o.scopeInterface != iface) {
-		return "skipped — VPN or intended network scope uncertain"
-	}
+
 	// Check the configured default and its ordinary route again immediately
 	// before sending, with bounded numeric lookup; no third-party fallback.
 	checkCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	command := run(checkCtx, "/usr/sbin/scutil", "--dns")
 	if !command.ok || strings.TrimSpace(command.stderr) != "" {
-		return "skipped — resolver reread unavailable"
+		return "skipped — resolver reread unavailable", false
 	}
 	resolvers, known := parseResolvers(command.output)
 	now := observeResolver(checkCtx, run, resolvers, known, true)
 	if !now.eligible || now.Address != o.Address || now.Scope != o.Scope || now.lookup != o.lookup {
-		return "skipped — resolver or route changed"
+		return "skipped — resolver or route changed", false
 	}
-	if checkCtx.Err() != nil {
-		return "unavailable — sample budget elapsed"
+	if tunnelInterface(iface) {
+		verified, reason := selectedUDPTunnel(checkCtx, run, window, service)
+		if verified != iface {
+			return "skipped — " + reason, false
+		}
+		return queryConfiguredDNS(checkCtx, o.Address, iface, false)
 	}
-	// Only a tunnel uses an interface-bound DNS socket. On a non-VPN
-	// physical network ordinary routing continues to respect any new policy.
-	bound := ""
-	if tunnel {
-		bound = iface
+	if !plainResolverPath(checkCtx, run, window, service, iface) {
+		return "skipped — ordinary resolver path could not be verified", false
 	}
-	return queryConfiguredDNS(checkCtx, o.Address, bound)
+	// Preserve the ordinary system-selected route. Binding to a physical
+	// interface could pin the query outside a VPN that starts concurrently.
+	return queryConfiguredDNS(checkCtx, o.Address, "", true)
+}
+
+func plainResolverPath(ctx context.Context, run runner, window vpnWindow, service vpnService, iface string) bool {
+	if !lanInterface(iface) || (service.status != "none" && service.status != "disconnected") ||
+		!matchedProbeInterface(window, iface) {
+		return false
+	}
+	plain := func(snapshot routeSnapshot) bool {
+		if !snapshot.known {
+			return false
+		}
+		active := false
+		for _, link := range snapshot.links {
+			if tunnelInterface(link.Name) && link.State != "inactive" {
+				return false
+			}
+			if link.Name == iface && link.State == "active" {
+				active = true
+			}
+		}
+		return active
+	}
+	if !plain(window.before) || !plain(window.after) {
+		return false
+	}
+	fresh := observeRoutes(ctx, run, false)
+	if !plain(fresh) || !matchedProbeInterface(vpnWindow{before: window.after, after: fresh}, iface) {
+		return false
+	}
+	command := run(ctx, "/usr/sbin/scutil", "--nc", "list")
+	return command.ok && strings.TrimSpace(command.stderr) == "" &&
+		observedVPNService(command.output).status == service.status && ctx.Err() == nil
 }
 
 func dnsQuestion() ([]byte, error) {
@@ -180,66 +206,141 @@ func dnsQuestion() ([]byte, error) {
 	return append(question, 0, 0, 1, 0, 1), nil // A / IN
 }
 
-func dnsReply(question, response []byte) string {
-	if len(response) < len(question) || len(response) > 512 ||
+func dnsReply(question, response []byte) (string, bool) {
+	if len(question) < 12 || len(response) < len(question) || len(response) > 512 ||
 		!bytes.Equal(question[:2], response[:2]) || !bytes.Equal(question[12:], response[12:len(question)]) ||
 		binary.BigEndian.Uint16(response[4:6]) != 1 {
-		return "unavailable — unmatched response"
+		return "unavailable — unmatched response", false
 	}
 	flags := binary.BigEndian.Uint16(response[2:4])
 	if flags&0x8000 == 0 || flags&0x7800 != 0 {
-		return "unavailable — invalid response"
+		return "unavailable — invalid response", false
 	}
 	if flags&0x0200 != 0 {
-		return "truncated response (no retry)"
+		return "truncated UDP response · resolution unchecked", true
+	}
+	if !validDNSSections(response, len(question)) {
+		return "unavailable — malformed DNS response", false
 	}
 	switch flags & 0xf {
 	case 0:
-		return fmt.Sprintf("NOERROR response · %d answer records reported", binary.BigEndian.Uint16(response[6:8]))
+		return "NOERROR response · resolution unchecked", true
 	case 2:
-		return "SERVFAIL response"
+		return "SERVFAIL response", true
 	case 3:
-		return "NXDOMAIN response"
+		return "NXDOMAIN response", true
 	case 5:
-		return "REFUSED response"
+		return "REFUSED response", true
 	default:
-		return fmt.Sprintf("DNS response · RCODE %d", flags&0xf)
+		return fmt.Sprintf("DNS response · RCODE %d", flags&0xf), true
 	}
 }
 
-func queryConfiguredDNS(ctx context.Context, address, bound string) string {
+// Check exact wire framing before decoding declared sections. The DNS
+// decoder interprets compressed names and typed bodies. The framing check
+// also rejects bodies that overrun their own RDLENGTH or trailing bytes.
+func validDNSSections(response []byte, offset int) bool {
+	total := 0
+	for i := 6; i < 12; i += 2 {
+		total += int(binary.BigEndian.Uint16(response[i : i+2]))
+	}
+	if total > (len(response)-offset)/11 {
+		return false
+	}
+	for range total {
+		header := dnsNameEnd(response, offset)
+		if header < 0 || header+10 > len(response) {
+			return false
+		}
+		kind := dnsmessage.Type(binary.BigEndian.Uint16(response[header:]))
+		length := int(binary.BigEndian.Uint16(response[header+8:]))
+		start := header + 10
+		offset = start + length
+		if offset > len(response) || !validDNSBody(kind, response[start:offset]) {
+			return false
+		}
+	}
+	var message dnsmessage.Message
+	return offset == len(response) && message.Unpack(response) == nil
+}
+
+// Find where a name ends on the wire. The full decoder checks where
+// compression pointers lead. This helper never follows pointers.
+func dnsNameEnd(data []byte, start int) int {
+	for start >= 0 && start < len(data) {
+		size := int(data[start])
+		start++
+		switch {
+		case size == 0:
+			return start
+		case size&0xc0 == 0xc0 && start < len(data):
+			return start + 1
+		case size <= 63:
+			start += size
+		default:
+			return -1
+		}
+	}
+	return -1
+}
+
+func validDNSBody(kind dnsmessage.Type, data []byte) bool {
+	switch kind {
+	case dnsmessage.TypeA:
+		return len(data) == 4
+	case dnsmessage.TypeAAAA:
+		return len(data) == 16
+	case dnsmessage.TypeNS, dnsmessage.TypeCNAME, dnsmessage.TypePTR:
+		return dnsNameEnd(data, 0) == len(data)
+	case dnsmessage.TypeMX:
+		return dnsNameEnd(data, 2) == len(data)
+	case dnsmessage.TypeSRV:
+		return dnsNameEnd(data, 6) == len(data)
+	case dnsmessage.TypeSOA:
+		first := dnsNameEnd(data, 0)
+		second := dnsNameEnd(data, first)
+		return second >= 0 && second+20 == len(data)
+	default:
+		return true
+	}
+}
+
+func queryConfiguredDNS(ctx context.Context, address, bound string, plainVerified bool) (string, bool) {
+	if !tunnelInterface(bound) && !(bound == "" && plainVerified) {
+		return "skipped — tunnel binding required", false
+	}
 	dialer, ok := resolverDialer(bound)
-	if !ok {
-		return "unavailable — required socket binding unsupported"
+	if !ok || (bound != "" && dialer.Control == nil) {
+		return "unavailable — required socket binding unsupported", false
 	}
 	question, err := dnsQuestion()
 	if err != nil || ctx.Err() != nil {
-		return "unavailable"
+		return "unavailable", false
 	}
 	conn, err := dialer.DialContext(ctx, "udp4", net.JoinHostPort(address, "53"))
 	if err != nil {
-		return "unavailable — socket or route not available"
+		return "unavailable — socket or route not available", false
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	deadline, ok := ctx.Deadline()
 	if !ok || conn.SetDeadline(deadline) != nil || ctx.Err() != nil {
-		return "unavailable"
+		return "unavailable", false
 	}
 	if n, err := conn.Write(question); err != nil || n != len(question) {
-		return "unavailable — query not sent"
+		return "unavailable — query not sent", false
 	}
 	var response [513]byte
 	n, err := conn.Read(response[:])
 	if ctx.Err() == context.Canceled {
-		return "canceled"
+		return "canceled", false
 	}
 	if err != nil {
 		if nerr, ok := err.(net.Error); ok && nerr.Timeout() || ctx.Err() == context.DeadlineExceeded {
-			return "timed out — no validated reply before deadline"
+			return "timed out — no validated reply before deadline", false
 		}
-		return "unavailable — no validated reply"
+		return "unavailable — no validated reply", false
 	}
 	return dnsReply(question, response[:n])
 }

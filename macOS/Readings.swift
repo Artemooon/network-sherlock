@@ -13,6 +13,8 @@ struct Report: Decodable {
     var probeEvidence: EvidenceSection? = nil
     var traffic: ProcessTrafficReport? = nil
     var tcpMeasured: Bool? = nil
+    var udp: String? = nil
+    var udpState: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case version, mode, at, findings, cards, sections, capture
@@ -21,6 +23,8 @@ struct Report: Decodable {
         case probeEvidence = "probe_evidence"
         case traffic
         case tcpMeasured = "tcp_measured"
+        case udp
+        case udpState = "udp_state"
     }
 }
 

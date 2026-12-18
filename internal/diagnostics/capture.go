@@ -27,6 +27,7 @@ type Probe struct {
 }
 
 type Sample struct {
+	HTTP3        []HTTP3Check         `json:",omitempty"`
 	SiteStatus   string               `json:",omitempty"`
 	Sites        []SiteCheck          `json:",omitempty"`
 	Resolver     *ResolverObservation `json:",omitempty"`
@@ -400,7 +401,8 @@ func sampleEvidence(s Sample) []Row {
 	if s.SiteStatus != "" {
 		rows = append(rows, Row{"Named-site checks", s.SiteStatus})
 	}
-	return append(rows, siteRows(s.Sites)...)
+	rows = append(rows, siteRows(s.Sites)...)
+	return append(rows, udpRows(s)...)
 }
 
 func (capture *Capture) MarkRecovered(at time.Time) (Finding, bool) {

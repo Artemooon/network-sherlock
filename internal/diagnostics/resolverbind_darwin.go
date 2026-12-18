@@ -17,6 +17,10 @@ func resolverDialer(bound string) (net.Dialer, bool) {
 		return d, false
 	}
 	d.Control = func(network, address string, raw syscall.RawConn) error {
+		current, err := net.InterfaceByName(bound)
+		if err != nil || current.Index != iface.Index || current.Flags&net.FlagUp == 0 {
+			return syscall.ENXIO
+		}
 		var socketError error
 		if err := raw.Control(func(fd uintptr) {
 			socketError = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_BOUND_IF, iface.Index)
