@@ -100,7 +100,7 @@ func collectWithVPN(ctx context.Context, run runner, full, probe bool, capture *
 	service := vpnService{status: "unknown"}
 	var resolvers []resolver
 	var resolversOK bool
-	var inventory []Section
+	var traffic TrafficReport
 	var neighborCache [2][]neighbor
 	var neighborOK [2]bool
 
@@ -137,7 +137,7 @@ func collectWithVPN(ctx context.Context, run runner, full, probe bool, capture *
 		}
 	})
 	if full {
-		task(&wg, func() { inventory = readActivity(ctx, run) })
+		task(&wg, func() { traffic = readProcessTraffic(ctx, run) })
 		task(&wg, func() { neighborCache, neighborOK = readNeighbors(ctx, run) })
 	}
 	wg.Wait()
@@ -174,7 +174,7 @@ func collectWithVPN(ctx context.Context, run runner, full, probe bool, capture *
 		report.Sections = append(report.Sections, section("ipv4-address", "IPv4 address assignment", "observed",
 			"An active LAN interface has a link-local IPv4 address and no usable sampled IPv4 route. Check local address assignment.", nil))
 	}
-	vpnCard, vpnSection := assessVPN(window, service, probe)
+	vpnCard, vpnSection, vpnHistory := assessVPN(window, service, probe)
 	// Reuse already-collected route and interface data on every watch
 	// sample, but inspect the gateway cache only during an IPv4 incident.
 	if capture != nil {
@@ -196,29 +196,7 @@ func collectWithVPN(ctx context.Context, run runner, full, probe bool, capture *
 			underlay.GatewayCheck = "not sampled"
 		}
 		sample.Underlay = &underlay
-		for _, row := range vpnSection.Rows {
-			switch row.Label {
-			case "IPv4":
-				sample.VPNIPv4 = row.Value
-			case "IPv6":
-				sample.VPNIPv6 = row.Value
-			}
-		}
-		sample.PeerEvidence = "Off; remote state unavailable"
-		if inspectWG {
-			sample.PeerEvidence = "Enabled; matching peer unavailable"
-			for _, row := range vpnSection.Rows {
-				if strings.HasPrefix(row.Label, "IPv4 · ") && strings.HasSuffix(row.Label, " · Peer") &&
-					strings.Contains(row.Value, "when sampled") {
-					if sample.PeerEvidence == "Enabled; matching peer unavailable" {
-						sample.PeerEvidence = ""
-					} else {
-						sample.PeerEvidence += "; "
-					}
-					sample.PeerEvidence += row.Label + " — " + row.Value
-				}
-			}
-		}
+		sample.VPNIPv4, sample.VPNIPv6, sample.PeerEvidence = vpnHistory.ipv4, vpnHistory.ipv6, vpnHistory.peer
 	}
 
 	resolverWork.Wait()
@@ -227,7 +205,10 @@ func collectWithVPN(ctx context.Context, run runner, full, probe bool, capture *
 		report.Sections[1].Rows = resolverRows(sample.Resolver)
 	}
 	report.Cards = dashboard(sample, sample.VPN)
+	report.TCPMeasured = hasMeasuredTCP(sample)
 	report.Cards[0], report.VPNVerification = vpnCard, &vpnSection
+	combined := combinedProbeEvidence(sample, window, report.Sections[0], probe)
+	report.ProbeEvidence = &combined
 	if probe {
 		report.Sections = append(report.Sections, window.probeSection)
 	} else {
@@ -240,7 +221,7 @@ func collectWithVPN(ctx context.Context, run runner, full, probe bool, capture *
 	if full {
 		devices, state := nearbyDevices(activeLAN(table, lookups, sample, addresses, window.after.localMACs), neighborCache, neighborOK, now)
 		report.NeighborState = &state
-		report.Sections = append(report.Sections, inventory...)
+		report.Traffic = &traffic
 		report.Sections = append(report.Sections, devices)
 	}
 	if capture != nil {

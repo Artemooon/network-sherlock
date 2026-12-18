@@ -10,11 +10,66 @@ struct Report: Decodable {
     let capture: Capture?
     let demoComplete: Bool?
     var vpnVerification: EvidenceSection? = nil
+    var probeEvidence: EvidenceSection? = nil
+    var traffic: ProcessTrafficReport? = nil
+    var tcpMeasured: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
         case version, mode, at, findings, cards, sections, capture
         case demoComplete = "demo_complete"
         case vpnVerification = "vpn_verification"
+        case probeEvidence = "probe_evidence"
+        case traffic
+        case tcpMeasured = "tcp_measured"
+    }
+}
+
+struct ProcessTraffic: Decodable, Identifiable {
+    let id: String
+    let process: String
+    let pid: Int?
+    let sent: UInt64?
+    let received: UInt64?
+    let retransmitted: UInt64?
+    let socketState: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, process, pid, sent, received, retransmitted
+        case socketState = "socket_state"
+    }
+}
+
+struct ProcessTrafficReport: Decodable {
+    let status: String
+    let scope: String
+    let note: String
+    let retryCoverage: String
+    let omitted: Int?
+    let rows: [ProcessTraffic]
+
+    enum CodingKeys: String, CodingKey {
+        case status, scope, note, omitted, rows
+        case retryCoverage = "retry_coverage"
+    }
+
+    func filtered(retransmissionsOnly: Bool) -> [ProcessTraffic] {
+        retransmissionsOnly ? rows.filter { ($0.retransmitted ?? 0) > 0 } : rows
+    }
+
+    func emptyMessage(retransmissionsOnly: Bool) -> String {
+        if retransmissionsOnly {
+            if retryCoverage == "unavailable" {
+                return "TCP retransmission counters unavailable — not a measured zero."
+            }
+            if retryCoverage == "partial" || (omitted ?? 0) > 0 {
+                return "No positive measured retransmissions in displayed rows; other counters may be unavailable or omitted."
+            }
+            return "No positive retransmitted bytes among the measured rows."
+        }
+        if status == "socket-only" {
+            return "No visible established or connecting TCP sockets. Byte counters are unavailable."
+        }
+        return "No usable process counter sample. Traffic is unmeasured, not zero."
     }
 }
 
@@ -149,7 +204,7 @@ struct DashboardReadings {
     func card(_ id: String) -> (reading: StatusCard?, previousAt: Date?) {
         if id == "dns" || id == "tcp",
            let previous = priorChecks, let reading = watch?.cards.first(where: { $0.id == id }),
-           reading.state == "good" || reading.state == "bad" {
+           reading.state == "good" || reading.state == "bad" || (id == "tcp" && watch?.tcpMeasured == true) {
             return (reading, previous.at)
         }
         return (local?.cards.first { $0.id == id }, nil)

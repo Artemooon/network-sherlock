@@ -136,18 +136,19 @@ func observedVPNService(raw string) vpnService {
 	for _, line := range lines(raw) {
 		line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "*"))
 		f := strings.Fields(line)
-		if len(f) < 4 || f[0] != "(Connected)" || f[2] != "VPN" {
+		if len(f) < 4 || f[0] != "(Connected)" {
 			continue
 		}
-		var label string
-		switch {
-		case f[3] == "(com.wireguard.macos)" || f[len(f)-1] == "[VPN:com.wireguard.macos]":
-			label = "WireGuard app service identifier reported"
-		case strings.Contains(line, "\"NordVPN\""):
-			label = "Service named NordVPN reported"
-		}
-		if label != "" && !slices.Contains(result.providers, label) {
-			result.providers = append(result.providers, label)
+		// scutil's trailing [type:subtype] metadata is separate from the
+		// configurable quoted service name and localized display name.
+		// Apple's configd nc_print_VPN_service defines this format;
+		// WireGuard's official MOBILECONFIG.md documents com.wireguard.macos.
+		// Never infer a NordVPN (or any other) provider from a name.
+		if f[len(f)-1] == "[VPN:com.wireguard.macos]" {
+			const label = "WireGuard app bundle identifier reported"
+			if !slices.Contains(result.providers, label) {
+				result.providers = append(result.providers, label)
+			}
 		}
 	}
 	return result
@@ -157,17 +158,23 @@ type vpnTarget struct {
 	family, host       string
 	route, tcp, detail string
 	protocol, peer     string
+	iface              string
+	endpoint           string
+	handshakeAge       *int64
 }
 
 func assessVPNTarget(window vpnWindow, family, host string, probe bool) vpnTarget {
 	result := vpnTarget{family: family, host: host, route: "unknown"}
 	before, after := window.before.lookup(host), window.after.lookup(host)
+	result.iface = after.Interface
 	tcp := probeResult(Sample{Probes: window.probes}, net.JoinHostPort(host, "443"))
 	if !probe {
 		tcp = "off"
 	}
 	result.tcp = tcp
 	switch {
+	case probe && before != after:
+		result.route, result.detail = "changed", "Route observations changed or became unavailable during the TCP sample"
 	case after.Status == "no route":
 		result.route, result.detail = "no-route", "No selected route"
 	case after.Status == "blocked by route":
@@ -186,9 +193,6 @@ func assessVPNTarget(window vpnWindow, family, host string, probe bool) vpnTarge
 		result.route, result.detail = "tunnel", "Tunnel-like interface "+after.Interface+" selected"
 	}
 
-	if probe && before != after && result.route != "changed" {
-		result.detail += " · Route changed during the sample"
-	}
 	if tcp == "success" {
 		result.detail += " · TCP reached destination"
 	} else if tcp == "failed" {
@@ -205,6 +209,7 @@ func assessVPNTarget(window vpnWindow, family, host string, probe bool) vpnTarge
 		}
 		if wireguard := window.wgReadings[host]; wireguard.protocol {
 			result.protocol, result.peer = "WireGuard exposed on this interface", wireguard.peer
+			result.endpoint, result.handshakeAge = wireguard.endpoint, wireguard.handshakeAge
 		}
 	} else if result.route == "changed" {
 		result.protocol, result.peer = "Unverified during route change", "Unverified during route change"
@@ -268,18 +273,28 @@ func summarizeVPNFamily(family string, targets []vpnTarget) vpnFamily {
 	return result
 }
 
-func assessVPN(window vpnWindow, service vpnService, probe bool) (Card, Section) {
+// Historical evidence deliberately contains only coarse, nonidentifying
+// peer observations. Raw endpoint and handshake age are for the current
+// display only, never the serialized Capture.
+type vpnHistory struct {
+	ipv4, ipv6, peer string
+}
+
+func assessVPN(window vpnWindow, service vpnService, probe bool) (Card, Section, vpnHistory) {
 	var targets []vpnTarget
 	for _, target := range routeTargets {
 		targets = append(targets, assessVPNTarget(window, target.family, target.host, probe))
 	}
 	families := []vpnFamily{summarizeVPNFamily("IPv4", targets), summarizeVPNFamily("IPv6", targets)}
-	var summaries []string
+	history := vpnHistory{ipv4: families[0].summary, ipv6: families[1].summary, peer: "Off; remote state unavailable"}
+	if window.inspectRequested {
+		history.peer = "Enabled; matching peer unavailable"
+	}
+	var historical []string
 	var working, failing []string
-	var rows []Row
+	var interfaces, identified []string
+	var peers []Row
 	for _, family := range families {
-		rows = append(rows, Row{family.family, family.summary})
-		summaries = append(summaries, family.family+": "+strings.ToLower(family.summary))
 		switch family.state {
 		case "good":
 			working = append(working, family.family)
@@ -287,45 +302,202 @@ func assessVPN(window vpnWindow, service vpnService, probe bool) (Card, Section)
 			failing = append(failing, family.family)
 		}
 	}
-
+	for _, target := range targets {
+		if target.route == "tunnel" {
+			if !slices.Contains(interfaces, target.iface) {
+				interfaces = append(interfaces, target.iface)
+			}
+		} else if target.route == "changed" && tunnelInterface(target.iface) {
+			label := target.iface + " (stability unverified)"
+			if !slices.Contains(interfaces, label) {
+				interfaces = append(interfaces, label)
+			}
+		}
+		if target.protocol == "WireGuard exposed on this interface" && !slices.Contains(identified, target.iface) {
+			identified = append(identified, target.iface)
+		}
+		if target.handshakeAge != nil {
+			age := fmt.Sprintf("%d s before observation", *target.handshakeAge)
+			if *target.handshakeAge > recentHandshakeSeconds {
+				age += " (older than 3 min)"
+			}
+			value := "Last handshake " + age
+			if target.endpoint != "" {
+				value = "Reported endpoint " + target.endpoint + " · Last handshake " + age
+			}
+			row := Row{"Reported WireGuard peer · " + target.iface, value}
+			if !slices.Contains(peers, row) {
+				peers = append(peers, row)
+			}
+			// No raw endpoint, exact timestamp or peer public key persists.
+			entry := target.iface + " — " + target.peer
+			if !slices.Contains(historical, entry) {
+				historical = append(historical, entry)
+			}
+		}
+	}
+	if len(historical) > 0 {
+		history.peer = strings.Join(historical, "; ")
+	}
 	serviceText := map[string]string{
 		"connected": "Connected service reported", "connecting": "Connecting service reported",
 		"disconnecting": "Disconnecting service reported", "disconnected": "Configured service disconnected",
-		"none": "No VPN service listed", "unknown": "Unknown",
+		"none": "No VPN service listed", "unknown": "Unavailable",
 	}[service.status]
 	if serviceText == "" {
-		serviceText = "Unknown"
+		serviceText = "Unavailable"
 	}
-	rows = append(rows, Row{"macOS VPN service", serviceText})
+	provider := "Not identified from macOS service metadata"
+	if len(service.providers) > 0 {
+		provider = strings.Join(service.providers, "; ")
+	}
+	interfaceText := "No stable tunnel route observed for the sampled paths"
+	if len(interfaces) > 0 {
+		interfaceText = strings.Join(interfaces, ", ")
+	}
+	protocol := "Not identified"
+	if len(identified) > 0 {
+		protocol = "WireGuard exposed on " + strings.Join(identified, ", ")
+	}
+	rows := []Row{
+		{"macOS VPN service", serviceText},
+		{"Provider", provider},
+		{"Selected tunnel interface(s)", interfaceText},
+		{"Observed protocol", protocol},
+	}
+	hasEndpoint := slices.ContainsFunc(targets, func(t vpnTarget) bool { return t.endpoint != "" })
+	if !hasEndpoint {
+		rows = append(rows, Row{"Server", "VPN server not exposed by this client; see provider panel"})
+	}
+	rows = append(rows, peers...)
 	if window.inspectRequested {
 		rows = append(rows, Row{"WireGuard inspection", "Opted in for this sample"})
-	} else {
-		rows = append(rows, Row{"WireGuard inspection", "Off for this sample"})
 	}
-	if len(service.providers) > 0 {
-		rows = append(rows, Row{"Provider metadata", strings.Join(service.providers, "; ")})
-	}
-	for _, target := range targets {
-		label := target.family + " · " + target.host
-		rows = append(rows, Row{label, target.detail})
-		if target.protocol != "" {
-			rows = append(rows, Row{label + " · Protocol", target.protocol}, Row{label + " · Peer", target.peer})
-		}
-	}
-	card := Card{"vpn", "neutral", "Tunnel status", strings.Join(summaries, " · ")}
+	card := Card{"vpn", "neutral", "Tunnel not verified", "Selected routes do not establish VPN service or end-to-end tunnel health."}
 	switch {
 	case len(failing) > 0:
-		card.State, card.Title = "bad", strings.Join(failing, "/")+" TCP failed with tunnel route selected"
+		card.State, card.Title = "bad", strings.Join(failing, "/")+" tunnel-selected TCP failed"
+		card.Detail = "Matched tunnel route; ordinary TCP failed. VPN vs. uplink not isolated."
 	case len(working) > 0:
-		card.State, card.Title = "good", strings.Join(working, "/")+" tunnel route + TCP reached"
-		card.Detail += " · Probe socket unbound"
+		card.State, card.Title = "good", strings.Join(working, "/")+" tunnel-selected TCP reached"
+		card.Detail = "Matched route and successful TCP; actual packet path unverified."
 	case slices.ContainsFunc(targets, func(t vpnTarget) bool { return t.route == "tunnel" }):
-		card.Title = "Tunnel route seen"
+		card.Title, card.Detail = "Tunnel route seen", "No complete matched-family TCP verification."
 	case service.status == "connected":
-		card.Title = "Service connected"
+		card.Title, card.Detail = "Service connected", "macOS reports a service; tunnel reachability is not verified."
 	case service.status == "disconnected":
-		card.Title = "Disconnected"
+		card.Title, card.Detail = "Disconnected", "macOS reports configured services disconnected."
 	}
-	return card, section("vpn", "VPN verification", "observed",
-		"Local route observations bracket ordinary TCP checks. The sockets are unbound, and the actual packet path and app-specific policies are unverified. Provider metadata describes a service independently of the route. WireGuard authentication ages refer to the observation during this sample. NordLynx remains unknown when its telemetry is unavailable.", rows)
+	for _, family := range families {
+		// The title already names its primary family result. Preserve
+		// useful evidence from the other family instead of masking it.
+		if len(failing) > 0 && family.state == "bad" ||
+			len(failing) == 0 && len(working) > 0 && family.state == "good" {
+			continue
+		}
+		var clause string
+		switch family.summary {
+		case "Tunnel route + TCP reached":
+			clause = "tunnel-selected TCP reached"
+		case "TCP failed with tunnel route selected":
+			clause = "tunnel-selected TCP failed"
+		case "Non-tunnel route selected":
+			clause = "non-tunnel route selected"
+		case "Mixed tunnel and non-tunnel routes", "Mixed route results":
+			clause = "mixed routes"
+		case "Route changed or could not be matched":
+			clause = "route changed/unverified"
+		case "Route blocked":
+			clause = "route blocked"
+		default:
+			if strings.Contains(family.summary, "tunnel targets reached") {
+				clause = family.summary
+			}
+		}
+		if clause != "" {
+			card.Detail += " · " + family.family + " " + clause
+		}
+	}
+
+	return card, section("vpn", "VPN status", "observed",
+		"Service metadata is independent of selected test routes. Reported peer endpoints and handshake ages refer to the matched peer within this sample only; neither is the VPN exit IP nor proof of current connection or traffic path.", rows), history
+}
+
+// Combine the three route and TCP observations into one row per test
+// destination. The raw targets appear in one live Probe evidence disclosure.
+func routeDetail(status, iface, hop string) string {
+	if status == "" {
+		status = "unavailable"
+	}
+	if iface != "" {
+		status += " · " + iface
+	}
+	if hop != "" {
+		status += " · next hop " + hop
+	}
+	return status
+}
+
+func combinedProbeEvidence(sample Sample, window vpnWindow, routes Section, probe bool) Section {
+	var rows []Row
+	for _, path := range sample.Paths {
+		before, after := window.before.lookup(path.Target), window.after.lookup(path.Target)
+		final := routeDetail(path.Status, path.Interface, sample.NextHops[path.Target])
+		value := final
+		if probe && before != after {
+			prefix := "Route changed"
+			if before.Status == "unavailable" || after.Status == "unavailable" {
+				prefix = "Route observation incomplete/different"
+			}
+			value = prefix + ": before " + routeDetail(before.Status, before.Interface, sanitizedNextHop(before.Gateway)) +
+				" → after " + final + " · TCP packet route not established"
+		} else if tunnelInterface(path.Interface) && path.Status == "selected" {
+			if !probe {
+				value += " · tunnel-like interface"
+			} else if sameTunnelPath(window.before, window.after, path.Target) {
+				value += " · matched tunnel route"
+			} else {
+				value += " · tunnel route/interface changed or unverified"
+			}
+		}
+		if !probe {
+			value += " · TCP not checked"
+		} else {
+			found := false
+			for _, p := range sample.Probes {
+				if p.Target == net.JoinHostPort(path.Target, "443") {
+					value += " · TCP " + p.Result
+					if p.Result == "success" || measuredFailure(p.Result) {
+						value += fmt.Sprintf(" · %d ms", p.Millis)
+					}
+					found = true
+					break
+				}
+			}
+			if !found {
+				value += " · TCP unavailable"
+			}
+		}
+		rows = append(rows, Row{path.Family + " test destination " + path.Target, value})
+	}
+	for _, row := range routes.Rows {
+		if !strings.Contains(row.Label, " route to ") {
+			rows = append(rows, row)
+		}
+	}
+	dnsRow := false
+	for _, row := range window.probeSection.Rows {
+		if strings.HasPrefix(row.Label, "System lookup") {
+			if sample.DNSResult == "unavailable" || sample.DNSResult == "off" {
+				row.Value = sample.DNSResult
+			}
+			rows = append(rows, row)
+			dnsRow = true
+		}
+	}
+	if !dnsRow {
+		rows = append(rows, Row{"System lookup · " + dnsName, sample.DNSResult})
+	}
+	return section("probe-evidence", "Route, TCP and system DNS", "observed",
+		"These IPs are fixed test destinations, not VPN servers. TCP times measure connection establishment, not app traffic. Ordinary TCP sockets are unbound; route observations do not prove the packet path. A missing IPv6 route is separate from IPv4 reachability.", rows)
 }

@@ -34,7 +34,7 @@ func execute(ctx context.Context, args []string, input io.Reader, output io.Writ
 	watch := flags.Bool("watch", false, "take one watch sample, reading previous capture state as JSON on stdin")
 	inventory := flags.Bool("inventory", false, "include observed process activity and passive LAN neighbors")
 	neighborState := flags.Bool("neighbor-state", false, "read previous inventory neighbor state as JSON on stdin")
-	inspectWG := flags.Bool("inspect-wg", false, "inspect an exposed local WireGuard interface; wg may remove stale local UAPI sockets")
+	inspectWG := flags.Bool("inspect-wg", false, "inspect exposed local WireGuard peer status and numeric matched endpoints in the local report; wg may remove stale local UAPI sockets")
 	sites := flags.Bool("site-checks", false, "compare system DNS, route, TCP and TLS for github.com, www.google.com and www.wikipedia.org once per incident; no HTTP")
 	directDNS := flags.Bool("direct-dns-check", false, "test one fixed A question at the identified configured resolver during a measured incident")
 	gatewayCheck := flags.Bool("local-gateway-check", false, "send one bound echo to an identified on-link private IPv4 gateway on failure and recovery of the IPv4 checks")

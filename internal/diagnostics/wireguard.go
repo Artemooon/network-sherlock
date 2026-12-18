@@ -55,11 +55,14 @@ func allowedWGPath(path string, direct []string) bool {
 	return false
 }
 
-// Only the anonymized result may leave the WireGuard collector. Peer public
-// identifiers and allowed prefixes exist transiently in this function.
+// Peer public identifiers and allowed prefixes are transient. Endpoint and
+// handshake age are permitted only in the current local VPN display; they
+// are never copied into capture state, incident history or logs.
 type wireGuardReading struct {
-	protocol bool
-	peer     string
+	protocol     bool
+	peer         string
+	endpoint     string
+	handshakeAge *int64
 }
 
 func readWireGuard(ctx context.Context, run runner, tool string, selected []routeLookup) map[string]wireGuardReading {
@@ -99,14 +102,21 @@ func readWireGuard(ctx context.Context, run runner, tool string, selected []rout
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			// Restrict invocations to the exact route interface and selectors
-			// which cannot print private or preshared keys or endpoint addresses.
+			// Only filtered read-only selectors. The numeric endpoint is
+			// local display data, not an Internet/exit-IP lookup.
 			before := run(ctx, tool, "show", name, "allowed-ips")
-			handshakes := run(ctx, tool, "show", name, "latest-handshakes")
+			var handshakes, endpointResult commandResult
+			var detail sync.WaitGroup
+			detail.Add(2)
+			go func() { defer detail.Done(); handshakes = run(ctx, tool, "show", name, "latest-handshakes") }()
+			go func() { defer detail.Done(); endpointResult = run(ctx, tool, "show", name, "endpoints") }()
+			detail.Wait()
 			after := run(ctx, tool, "show", name, "allowed-ips")
 			allowed, parseOK := parseAllowedIPs(before.output)
 			afterAllowed, afterOK := parseAllowedIPs(after.output)
 			times, timesOK := parseHandshakes(handshakes.output)
+			endpoints, endpointsOK := parsePeerEndpoints(endpointResult.output)
+			endpointsOK = endpointsOK && wgOutputOK(endpointResult)
 			beforeOK := wgOutputOK(before) && parseOK
 			listOK := wgOutputOK(after) && afterOK
 			handshakeOK := wgOutputOK(handshakes) && timesOK
@@ -122,11 +132,11 @@ func readWireGuard(ctx context.Context, run runner, tool string, selected []rout
 			lock.Lock()
 			defer lock.Unlock()
 			for _, target := range targets {
-				peer := "Peer telemetry unavailable"
+				reading := wireGuardReading{protocol: true, peer: "Peer telemetry unavailable"}
 				if destination, err := netip.ParseAddr(target.Target); stable && err == nil {
-					peer = peerHandshakeEvidence(destination, allowed, times, now)
+					reading = matchedWireGuardPeer(destination, allowed, times, endpoints, endpointsOK, now)
 				}
-				readings[target.Target] = wireGuardReading{protocol: true, peer: peer}
+				readings[target.Target] = reading
 			}
 		}()
 	}
@@ -209,9 +219,43 @@ func parseHandshakes(raw string) (map[string]int64, bool) {
 	return times, true
 }
 
+// Read only numeric endpoint values from the filtered wg selector. Keys
+// are used transiently for association and never returned by the collector.
+func parsePeerEndpoints(raw string) (map[string]string, bool) {
+	endpoints := make(map[string]string)
+	for _, line := range lines(raw) {
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		if len(f) != 2 || !validPeerIdentifier(f[0]) {
+			return nil, false
+		}
+		if _, exists := endpoints[f[0]]; exists {
+			return nil, false
+		}
+		endpoints[f[0]] = ""
+		if f[1] == "(none)" {
+			continue
+		}
+		ep, err := netip.ParseAddrPort(f[1])
+		if err != nil || ep.Port() == 0 || ep.Addr().IsUnspecified() || ep.Addr().IsMulticast() {
+			return nil, false
+		}
+		zone := ep.Addr().Zone()
+		if zone != "" && !interfacePattern.MatchString(zone) {
+			if _, err := strconv.ParseUint(zone, 10, 32); err != nil {
+				return nil, false
+			}
+		}
+		endpoints[f[0]] = ep.String()
+	}
+	return endpoints, true
+}
+
 // Match the longest configured prefix for this destination. Counters or a
 // handshake on a different peer cannot establish an authenticated match.
-func peerHandshakeEvidence(target netip.Addr, allowed map[string][]netip.Prefix, times map[string]int64, now int64) string {
+func matchingPeer(target netip.Addr, allowed map[string][]netip.Prefix) (string, string) {
 	best := -1
 	match := ""
 	ambiguous := false
@@ -229,19 +273,44 @@ func peerHandshakeEvidence(target netip.Addr, allowed map[string][]netip.Prefix,
 	}
 	switch {
 	case match == "":
-		return "No configured peer matches this destination"
+		return "", "No configured peer matches this destination"
 	case ambiguous:
-		return "Matching peer is ambiguous"
+		return "", "Matching peer is ambiguous"
+	}
+	return match, ""
+}
+
+func matchedWireGuardPeer(target netip.Addr, allowed map[string][]netip.Prefix, times map[string]int64, endpoints map[string]string, endpointsOK bool, now int64) wireGuardReading {
+	reading := wireGuardReading{protocol: true}
+	match, note := matchingPeer(target, allowed)
+	if match == "" {
+		reading.peer = note
+		return reading
 	}
 	stamp, ok := times[match]
 	switch {
 	case !ok || stamp < 0 || stamp > now:
-		return "Matching peer handshake unavailable"
+		reading.peer = "Matching peer handshake unavailable"
 	case stamp == 0:
-		return "No handshake reported for matching peer"
-	case now-stamp > recentHandshakeSeconds:
-		return "Matching peer handshake older than 3 min when sampled"
+		reading.peer = "No handshake reported for matching peer"
 	default:
-		return "Matching peer authenticated within 3 min when sampled"
+		age := now - stamp
+		reading.handshakeAge = &age
+		if age > recentHandshakeSeconds {
+			reading.peer = "Matching peer handshake older than 3 min when sampled"
+		} else {
+			reading.peer = "Matching peer authenticated within 3 min when sampled"
+		}
+		// A numeric endpoint is shown only for this same uniquely matched
+		// peer with an observed handshake. It is not proof of current
+		// connectivity, exit IP or provider/server identity.
+		if endpointsOK {
+			reading.endpoint = endpoints[match]
+		}
 	}
+	return reading
+}
+
+func peerHandshakeEvidence(target netip.Addr, allowed map[string][]netip.Prefix, times map[string]int64, now int64) string {
+	return matchedWireGuardPeer(target, allowed, times, nil, false, now).peer
 }
