@@ -36,6 +36,7 @@ func execute(ctx context.Context, args []string, input io.Reader, output io.Writ
 	neighborState := flags.Bool("neighbor-state", false, "read previous inventory neighbor state as JSON on stdin")
 	inspectWG := flags.Bool("inspect-wg", false, "inspect exposed local WireGuard peer status and numeric matched endpoints in the local report; wg may remove stale local UAPI sockets")
 	sites := flags.Bool("site-checks", false, "compare system DNS, route, TCP and TLS for github.com, www.google.com and www.wikipedia.org once per incident, plus tunnel-bound HTTP/3 HEAD to cloudflare-dns.com and dns.google")
+	directTCP := flags.Bool("direct-tcp-check", false, "compare TCP on an identified physical IPv4 interface at first failure or on a manual report; may expose your public IP to the test endpoints")
 	directDNS := flags.Bool("direct-dns-check", false, "test one fixed A question at the identified configured resolver during a measured incident")
 	gatewayCheck := flags.Bool("local-gateway-check", false, "send one bound echo to an identified on-link private IPv4 gateway on failure and recovery of the IPv4 checks")
 	probe := flags.Bool("probe", false, "connect once to 1.1.1.1:443, 8.8.8.8:443 and [2606:4700:4700::1111]:443 and look up one.one.one.one")
@@ -48,7 +49,7 @@ func execute(ctx context.Context, args []string, input io.Reader, output io.Writ
 		return err
 	}
 	isDemo := *demo || *vpnDemo
-	if flags.NArg() > 0 || (*demo && *vpnDemo) || (isDemo && (*probe || *mark || *markUp || *inventory || *inspectWG || *gatewayCheck || *directDNS || *sites)) || ((*gatewayCheck || *directDNS || *sites) && (!*watch || !*probe)) || ((*mark || *markUp) && !*watch) || (*mark && *markUp) || (*inventory && *watch) || (*neighborState && !*inventory) {
+	if flags.NArg() > 0 || (*demo && *vpnDemo) || (isDemo && (*probe || *mark || *markUp || *inventory || *inspectWG || *gatewayCheck || *directDNS || *sites || *directTCP)) || ((*gatewayCheck || *directDNS || *sites || *directTCP) && (!*watch || !*probe)) || ((*mark || *markUp) && !*watch) || (*mark && *markUp) || (*inventory && *watch) || (*neighborState && !*inventory) {
 		return errors.New("invalid flag combination; run network-sherlock -help")
 	}
 	if !isDemo && runtime.GOOS != "darwin" {
@@ -105,7 +106,7 @@ func execute(ctx context.Context, args []string, input io.Reader, output io.Writ
 	} else {
 		sampleCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
-		report = diagnostics.Collect(sampleCtx, *inventory, *probe, *inspectWG, *gatewayCheck, *directDNS, *sites, capture, *mark)
+		report = diagnostics.Collect(sampleCtx, *inventory, *probe, *inspectWG, *gatewayCheck, *directDNS, *sites, *directTCP, capture, *mark)
 		if err := ctx.Err(); err != nil {
 			return err
 		}

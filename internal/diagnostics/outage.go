@@ -309,7 +309,7 @@ func outageRows(s Sample) []Row {
 }
 
 func positiveEvidence(s Sample) bool {
-	if successfulDirect(s) || s.Underlay != nil && s.Underlay.GatewayCheck == "replied" {
+	if outsideTCPReached(s) || successfulDirect(s) || s.Underlay != nil && s.Underlay.GatewayCheck == "replied" {
 		return true
 	}
 	if s.Resolver != nil && s.Resolver.UDPResponded {
@@ -322,6 +322,9 @@ func positiveEvidence(s Sample) bool {
 func positivePoint(s Sample) string {
 	if probeResult(s, ipv4Checks[0]) == "success" && probeResult(s, ipv4Checks[1]) == "success" {
 		return "Both IPv4 TCP destinations reached. DNS and VPN evidence are separate."
+	}
+	if outsideTCPReached(s) {
+		return "An outside-VPN interface-scoped TCP handshake reached a test destination."
 	}
 	if summary := siteSummary(s.Sites); strings.Contains(summary, "positive evidence") || strings.Contains(summary, "TCP handshake reached") || strings.Contains(summary, "Some TCP paths reached") {
 		return summary
@@ -396,7 +399,7 @@ func (i *Incident) initializeIPv4(prior, baseline *Sample, s Sample) {
 	if s.Underlay != nil && s.Underlay.GatewayCheck == "replied" {
 		i.Causes = "The local gateway replied during this sample. That narrows the problem beyond a complete loss of local LAN response, but does not prove router forwarding, VPN egress or provider health. No evidence of a hack is established by these observations."
 	}
-	i.TryNext = "Open the traceback for local link, gateway response, tunnel routes and TCP/DNS side by side. Keep watching for recovery. An unanswered gateway echo is inconclusive; enable the optional local gateway check before a future watch if it was off. Outside-VPN and 5G carrier/signal checks are unavailable; VPN policy is unchanged."
+	i.TryNext = "Open the traceback for local link, gateway response, tunnel routes and TCP/DNS side by side. Keep watching for recovery. An unanswered gateway echo is inconclusive; enable the optional local gateway check before a future watch if it was off. The optional outside-VPN TCP comparison can help distinguish sampled paths. 5G carrier and signal remain unverified."
 }
 
 func observationSignature(s Sample) string {

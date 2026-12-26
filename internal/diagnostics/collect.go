@@ -78,19 +78,19 @@ func run(parent context.Context, path string, args ...string) commandResult {
 	return commandResult{output: stdout.String(), stderr: stderr.String(), ok: err == nil, noOutputExit: codeOne}
 }
 
-func Collect(ctx context.Context, full, probe, inspectWG, gatewayCheck, directDNS, sites bool, capture *Capture, marked bool) Report {
+func Collect(ctx context.Context, full, probe, inspectWG, gatewayCheck, directDNS, sites, directTCP bool, capture *Capture, marked bool) Report {
 	var tool string
 	if inspectWG && ctx.Err() == nil {
 		tool = trustedWireGuardTool()
 	}
-	return collectWithVPN(ctx, run, full, probe, capture, marked, inspectWG, tool, collectProbes, gatewayCheck, directDNS, sites)
+	return collectWithVPN(ctx, run, full, probe, capture, marked, inspectWG, tool, collectProbes, gatewayCheck, directDNS, sites, directTCP)
 }
 
 func collect(ctx context.Context, run runner, full, probe bool, capture *Capture, marked bool) Report {
-	return collectWithVPN(ctx, run, full, probe, capture, marked, false, "", collectProbes, false, false, false)
+	return collectWithVPN(ctx, run, full, probe, capture, marked, false, "", collectProbes, false, false, false, false)
 }
 
-func collectWithVPN(ctx context.Context, run runner, full, probe bool, capture *Capture, marked, inspectWG bool, tool string, measure probeCollector, gatewayCheck, directDNS, sites bool) Report {
+func collectWithVPN(ctx context.Context, run runner, full, probe bool, capture *Capture, marked, inspectWG bool, tool string, measure probeCollector, gatewayCheck, directDNS, sites, directTCP bool) Report {
 	now := time.Now().UTC().Truncate(time.Second)
 	report := Report{Version: SchemaVersion, Mode: "live", At: now, Findings: []Finding{}}
 	sample := Sample{At: now, DNSResult: "off", VPN: "unknown"}
@@ -150,6 +150,7 @@ func collectWithVPN(ctx context.Context, run runner, full, probe bool, capture *
 	var resolverWork sync.WaitGroup
 	var siteResults []SiteCheck
 	var http3Results []HTTP3Check
+	var directTCPResult *DirectTCPComparison
 	if capture != nil {
 		sample.SiteStatus = "Off"
 		if sites {
@@ -181,6 +182,10 @@ func collectWithVPN(ctx context.Context, run runner, full, probe bool, capture *
 	// sample, but inspect the gateway cache only during an IPv4 incident.
 	if capture != nil {
 		underlay := physicalIPv4(sample, table[0], tableOK[0], addresses, capture.Last)
+		if probe && directTCP && capture.wantsDirectTCP(sample, marked) {
+			uplink := underlay
+			task(&resolverWork, func() { directTCPResult = compareDirectTCP(ctx, run, window, service, uplink) })
+		}
 		strong, open := strongIPv4Failure(sample), capture.hasOpenIPv4Incident()
 		if strong || open {
 			var local sync.WaitGroup
@@ -203,6 +208,7 @@ func collectWithVPN(ctx context.Context, run runner, full, probe bool, capture *
 
 	resolverWork.Wait()
 	sample.Sites, sample.HTTP3 = siteResults, http3Results
+	sample.DirectTCP = directTCPResult
 	if sample.Resolver != nil {
 		report.Sections[1].Rows = resolverRows(sample.Resolver)
 	}
@@ -212,6 +218,7 @@ func collectWithVPN(ctx context.Context, run runner, full, probe bool, capture *
 	report.Cards[0], report.VPNVerification = vpnCard, &vpnSection
 	combined := combinedProbeEvidence(sample, window, report.Sections[0], probe)
 	combined.Rows = append(combined.Rows, udpRows(sample)...)
+	combined.Rows = append(combined.Rows, directTCPRows(sample.DirectTCP)...)
 	report.ProbeEvidence = &combined
 	if probe {
 		report.Sections = append(report.Sections, window.probeSection)

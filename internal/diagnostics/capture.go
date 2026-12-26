@@ -27,6 +27,7 @@ type Probe struct {
 }
 
 type Sample struct {
+	DirectTCP    *DirectTCPComparison `json:",omitempty"`
 	HTTP3        []HTTP3Check         `json:",omitempty"`
 	SiteStatus   string               `json:",omitempty"`
 	Sites        []SiteCheck          `json:",omitempty"`
@@ -168,6 +169,9 @@ func (capture *Capture) Advance(sample Sample, marked bool) Finding {
 			} else {
 				incident.Evidence = append(incident.Evidence, "No working sample was available before this observation.")
 			}
+		}
+		if summary := directTCPSummary(first); summary != "" {
+			incident.Evidence = slices.Insert(incident.Evidence, min(1, len(incident.Evidence)), summary)
 		}
 		if summary := siteSummary(first.Sites); summary != "" {
 			if incident.DualIPv4 && strings.HasPrefix(incident.Title, "Physical network changed") {
@@ -402,6 +406,7 @@ func sampleEvidence(s Sample) []Row {
 		rows = append(rows, Row{"Named-site checks", s.SiteStatus})
 	}
 	rows = append(rows, siteRows(s.Sites)...)
+	rows = append(rows, directTCPRows(s.DirectTCP)...)
 	return append(rows, udpRows(s)...)
 }
 

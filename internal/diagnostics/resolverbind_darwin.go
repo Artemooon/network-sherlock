@@ -5,15 +5,31 @@ import (
 	"syscall"
 )
 
-// Bind only to an identified VPN tunnel interface, never to a physical
-// interface to route around VPN policy. If binding fails, DialContext fails.
+// Resolver and named-site checks may bind only to a tunnel. An empty
+// interface preserves the ordinary system route.
 func resolverDialer(bound string) (net.Dialer, bool) {
 	d := net.Dialer{}
 	if bound == "" {
 		return d, true
 	}
+	if !tunnelInterface(bound) {
+		return d, false
+	}
+	return interfaceIPv4Dialer(bound)
+}
+
+func physicalTCPDialer(bound string) (net.Dialer, bool) {
+	if !lanInterface(bound) {
+		return net.Dialer{}, false
+	}
+	return interfaceIPv4Dialer(bound)
+}
+
+// IP_BOUND_IF applies to this socket only. A binding error stops the dial.
+func interfaceIPv4Dialer(bound string) (net.Dialer, bool) {
+	d := net.Dialer{}
 	iface, err := net.InterfaceByName(bound)
-	if err != nil || iface.Index <= 0 || !tunnelInterface(iface.Name) {
+	if err != nil || iface.Index <= 0 {
 		return d, false
 	}
 	d.Control = func(network, address string, raw syscall.RawConn) error {

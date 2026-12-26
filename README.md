@@ -28,7 +28,13 @@ The watch retains the most recent working observation and a separate exact sampl
 
 The traceback reuses the numeric route table and interface observations already collected on every watch sample. It shows an identifiable physical IPv4 default candidate (including a scoped LAN default beneath a tunnel), physical link status, configured local IPv4 and gateway, bracketed tunnel route observations, macOS VPN service/optional WireGuard evidence, ordinary TCP error classes and system name lookup. A missing, inactive, ambiguous or unavailable physical path is labelled accordingly; the candidate is not proof of the VPN's own underlay. Physical link/IP/gateway and observed route/resolver changes are correlations, not causes. Timestamped route rows retain sanitized numeric next hops or kernel link indexes; unavailable values are never filled from older samples. During an incident the helper reads only the relevant gateway's passive ARP cache status; a cached mapping is not a response or proof of safety.
 
-**Check local gateway on outage (optional)** is off by default and disclosed again when starting a watch with external checks. If selected, Sherlock sends at most one ICMP echo to the identified private/link-local on-link IPv4 gateway in the first failing sample and one on IPv4 TCP recovery. It verifies an active candidate and ordinary route to that gateway, binds the built-in macOS ping socket to that interface with `-b`, restricts TTL to one, and drops the check if context, route, binding or time budget is unavailable. No unbound retry or privileged command. A reply is positive LAN evidence only; no reply may mean ICMP filtering, policy or a missing response. These observations cannot independently verify remote VPN/router/provider forwarding or mobile 5G signal. No independent outside-VPN test is attempted; there is no route override, kill-switch bypass or fallback to another network. Timeouts and ordinary ARP observations cannot establish that the Mac was hacked.
+**Check local gateway on outage (optional)** is off by default and disclosed again when starting a watch with external checks. If selected, Sherlock sends at most one ICMP echo to the identified private/link-local on-link IPv4 gateway in the first failing sample and one on IPv4 TCP recovery. It verifies an active candidate and ordinary route to that gateway, binds the built-in macOS ping socket to that interface with `-b`, restricts TTL to one, and drops the check if context, route, binding or time budget is unavailable. No unbound retry or privileged command. A reply is positive LAN evidence only; no reply may mean ICMP filtering, policy or a missing response. These observations cannot independently verify remote VPN/router/provider forwarding or mobile 5G signal. Timeouts and ordinary ARP observations cannot establish that the Mac was hacked.
+
+### Optional outside-VPN TCP comparison
+
+**Compare TCP outside the VPN on outage** is off by default. Enabling it and confirming external checks for the watch allows a separate comparison when both IPv4 TCP checks first fail or when you report an outage. Sherlock tries up to one TCP handshake per fixed IPv4 target (Cloudflare at `1.1.1.1:443` and Google at `8.8.8.8:443`) on an identified active Wi-Fi or Ethernet interface in parallel. Those destinations may see the physical connection’s public IP. The comparison sends no DNS, TLS, UDP or application data. **Watch Without Checks** and **Replay Demo** generate no probe traffic.
+
+This comparison requires ordinary routes to both targets to select the same stable tunnel, one identifiable active physical IPv4 default, and a matching interface-scoped kernel route to each destination through the same on-link gateway before either connection starts. Sherlock refreshes the IPv4 default table, interface observations, scoped routes and macOS VPN service list before and after the comparison. A service list that omits the VPN can still be used alongside stable tunnel routes. It binds IPv4 TCP sockets to that interface using Darwin `IP_BOUND_IF`. Missing or changed scope is skipped or reported as inconclusive. The app leaves system routes, VPN and kill-switch settings alone. Policy may block the check, and there is no retry on an unbound socket. Results appear in **Probe evidence** and the incident traceback, separately from ordinary TCP. If a scoped TCP check succeeds while ordinary checks fail, the sampled paths or policies behaved differently. Two failed paths cannot establish which shared component failed, and the comparison cannot establish a VPN server or ISP outage.
 
 ### Resolver and named-site comparison
 
@@ -50,7 +56,7 @@ Sources: [NordVPN macOS NordLynx instructions](https://support.nordvpn.com/hc/en
 
 ## External connectivity checks
 
-The checkbox starts selected. Starting with it selected requires confirmation for each watch. Uncheck it or select **Watch Without Checks** to use local observations alone. TCP attempts open and close a connection without sending application data.
+The checkbox starts selected. Starting with it selected requires confirmation for each watch. Uncheck it or select **Watch Without Checks** to use local observations alone. Ordinary TCP attempts open and close a connection without sending application data. Ordinary TCP and system DNS follow macOS routing and can use the physical connection when that path is selected. Probe destinations can see the source IP of the traffic they receive.
 
 | Check | Target |
 | --- | --- |
@@ -63,7 +69,7 @@ The TCP attempts and DNS lookup have a 2.5-second budget within the bounded help
 
 ## Build the macOS app
 
-Use macOS 13 or newer, the Xcode Command Line Tools or Xcode with a macOS SDK, and Go 1.26 or newer. The app uses SwiftUI, existing macOS diagnostic tools, and pinned quic-go v0.66.0 for HTTP/3. The pinned release requires Go 1.26 and includes upstream HTTP/3 parser fixes.
+Use macOS 13 or newer, the Xcode Command Line Tools or Xcode with a macOS SDK, and Go 1.26.12 or newer. Use the latest patch release for your Go version. The app uses SwiftUI, existing macOS diagnostic tools, and pinned quic-go v0.66.0 for HTTP/3. The minimum Go patch version includes standard-library security fixes.
 
 ```sh
 ./scripts/build-macos.sh
@@ -94,11 +100,11 @@ swiftc -parse-as-library macOS/Readings.swift tests/DashboardReadingsTests.swift
 ./build/dashboard-readings-tests
 ```
 
-On macOS, `go run ./cmd/network-sherlock -inventory` exercises the manual snapshot. Use `-inventory -neighbor-state` to compare the previous `neighbor_state` JSON object from stdin. `-watch` reads a previous capture object from stdin, or starts a fresh capture on EOF. `-probe` opts the CLI into the named network tests. Use `-local-gateway-check` only with `-watch -probe` to opt into the separate local echo comparison. Use `-direct-dns-check` and/or `-site-checks` with `-watch -probe` to opt into the bounded incident comparisons. The GUI handles these details automatically.
+On macOS, `go run ./cmd/network-sherlock -inventory` exercises the manual snapshot. Use `-inventory -neighbor-state` to compare the previous `neighbor_state` JSON object from stdin. `-watch` reads a previous capture object from stdin, or starts a fresh capture on EOF. `-probe` opts the CLI into the named network tests. Use `-local-gateway-check` only with `-watch -probe` to opt into the separate local echo comparison. Use `-direct-tcp-check` with `-watch -probe` to consent to the separate outside-VPN TCP comparison and possible exposure of the physical egress IP. Use `-direct-dns-check` and/or `-site-checks` with `-watch -probe` to opt into the bounded incident comparisons. The GUI handles these details automatically.
 
 ## System references
 
-- [quic-go HTTP/3 client](https://quic-go.net/docs/http3/client/), [Cloudflare resolver HTTP/3](https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/), [Google Public DNS](https://developers.google.com/speed/public-dns/docs/doh), and [Darwin interface binding](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/netinet/ip_output.c#L2457-L2488).
+- [quic-go HTTP/3 client](https://quic-go.net/docs/http3/client/), [Cloudflare resolver HTTP/3](https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-https/), [Google Public DNS](https://developers.google.com/speed/public-dns/docs/doh), and [Darwin interface binding](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/netinet/ip_output.c#L2457-L2488) and [scoped route lookups](https://keith.github.io/xcode-man-pages/route.8.html).
 
 - [macOS nettop(1) manual](https://keith.github.io/xcode-man-pages/nettop.1.html) documents the numeric, delta and CSV modes. The process table uses process-summary mode, the second delta sample, default TCP+UDP and a separately scoped TCP-only retransmission sample. [Apple XNU's network statistics source](https://raw.githubusercontent.com/apple-oss-distributions/xnu/main/bsd/net/ntstat.c) identifies its per-flow retransmission counter as bytes.
 - [macOS ping(8) manual](https://keith.github.io/xcode-man-pages/ping.8.html) and [Apple ping source](https://github.com/apple-oss-distributions/network_cmds/blob/main/ping.tproj/ping.c) document interface binding and bounded echo checks. [macOS connect(2)](https://keith.github.io/xcode-man-pages/connect.2.html) documents socket failure categories.
