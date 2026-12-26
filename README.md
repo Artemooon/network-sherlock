@@ -67,6 +67,36 @@ The checkbox starts selected. Starting with it selected requires confirmation fo
 
 The TCP attempts and DNS lookup have a 2.5-second budget within the bounded helper sample. Recognized socket results distinguish timeout, network down, network/host unreachable and refusal from a canceled or unavailable measurement. Refusal is not proof of lack of network reachability. The macOS resolver may answer from cache. The app makes no uploads of diagnostic data. It sends only the explicitly disclosed check traffic. Stop and window close cancel the in-flight helper and suppress checks which have not begun. Already-issued network requests may have reached their destination. The worker reaps the terminated helper and discards canceled results.
 
+## Install a release
+
+Download `Network-Sherlock-macOS-universal.zip` and its `.sha256` file from the repository’s **Releases** page. The app supports Apple silicon and Intel Macs running macOS 13 or later. You do not need Go or Xcode to run it.
+
+To check the download, put both files in the same folder and run:
+
+```sh
+shasum -a 256 -c Network-Sherlock-macOS-universal.zip.sha256
+```
+
+Unzip it, move **Network Sherlock.app** to Applications, and open it. The release is ad-hoc signed and has not been notarized by Apple. Gatekeeper may block the initial launch. If you trust the release and verified the download, follow [Apple’s instructions for allowing an app](https://support.apple.com/en-us/102445). Do not disable Gatekeeper. License notices are in the app bundle under `Contents/Resources/Notices`.
+
+### Validate and publish a release
+
+Pull requests to `main` and manual runs of **macOS universal ZIP** build and test the app, exercise Replay Demo offline, and upload a temporary workflow artifact. They do not publish GitHub releases. On a Mac with the build prerequisites and Python 3, the same packaging step can also run locally:
+
+```sh
+./scripts/package-macos-release.sh
+```
+
+It writes the ZIP and checksum under `build/release/`. A release requires a version tag such as `v0.2.0` that points to a commit already on `main`. After the validation workflow passes, tag the intended commit and push only that tag:
+
+```sh
+git fetch origin main
+git tag -a v0.2.0 origin/main -m "Network Sherlock v0.2.0"
+git push origin refs/tags/v0.2.0
+```
+
+The tagged run builds again before publishing the ZIP and checksum. Use a new version tag for a new release.
+
 ## Build the macOS app
 
 Use macOS 13 or newer, the Xcode Command Line Tools or Xcode with a macOS SDK, and Go 1.26.12 or newer. Use the latest patch release for your Go version. The app uses SwiftUI, existing macOS diagnostic tools, and pinned quic-go v0.66.0 for HTTP/3. The minimum Go patch version includes standard-library security fixes.

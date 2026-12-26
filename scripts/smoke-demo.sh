@@ -48,6 +48,18 @@ for step in range(6):
     state = json.dumps(capture).encode()
     print(report["findings"][0]["title"])
 
+# Exercise the same extended replay the SwiftUI app launches.
+state = b""
+for step in range(16):
+    result = subprocess.run(
+        [helper, "-demo-vpn", "-watch"], input=state, capture_output=True,
+        check=True, timeout=10
+    )
+    report = json.loads(result.stdout)
+    assert report["mode"] == "demo" and report["capture"]["count"] == step + 1
+    assert report.get("demo_complete", False) == (step == 15)
+    state = json.dumps(report["capture"]).encode()
+
 invalid = subprocess.run([helper, "-demo", "-probe"], capture_output=True, timeout=10)
 assert invalid.returncode != 0 and not invalid.stdout
 
