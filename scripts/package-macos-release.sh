@@ -44,7 +44,7 @@ copy_notices() {
 }
 copy_notices "$goroot/src/vendor" "$notices/Go/vendor"
 for executable in "$bin/NetworkSherlock" "$bin/network-sherlock"; do
-  xcrun lipo -verify_arch arm64 x86_64 "$executable"
+  xcrun lipo "$executable" -verify_arch arm64 x86_64
 done
 for arch in arm64 x86_64; do
   xcrun lipo "$bin/network-sherlock" -thin "$arch" -output "$stage/helper-$arch"
