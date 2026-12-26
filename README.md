@@ -63,7 +63,7 @@ The TCP attempts and DNS lookup have a 2.5-second budget within the bounded help
 
 ## Build the macOS app
 
-Use macOS 13 or newer, the Xcode Command Line Tools or Xcode with a macOS SDK, and Go 1.26 or newer. The app uses SwiftUI, existing macOS diagnostic tools, and pinned quic-go v0.66.0 for HTTP/3. The pinned release requires Go 1.26 and includes upstream HTTP/3 parser fixes.
+Use macOS 13 or newer, the Xcode Command Line Tools or Xcode with a macOS SDK, and Go 1.26.12 or newer. Use the latest patch release for your Go version. The app uses SwiftUI, existing macOS diagnostic tools, and pinned quic-go v0.66.0 for HTTP/3. The minimum Go patch version includes standard-library security fixes.
 
 ```sh
 ./scripts/build-macos.sh
