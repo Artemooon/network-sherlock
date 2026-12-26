@@ -264,7 +264,7 @@ func tryNext(kind string, selfAssigned bool) string {
 	case "dns":
 		return "Check the configured resolver and VPN DNS settings. Try the same name in an affected app to see whether the failure is app-specific."
 	case "upstream":
-		return "Compare the dated local gateway, tunnel route and TCP/DNS evidence. Keep watching for recovery; outside-VPN reachability is not measured."
+		return "Compare the dated local gateway, tunnel route and TCP/DNS evidence. Keep watching for recovery. Check the outside-VPN TCP comparison if one was recorded."
 	default:
 		return "Leave the watch running and compare the next interruption with the captured local and TCP/DNS evidence."
 	}

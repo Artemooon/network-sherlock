@@ -8,6 +8,7 @@ final class Monitor: ObservableObject {
     @Published var inspectWireGuard = false
     @Published var localGatewayCheck = false
     @Published var directDNSCheck = false
+    @Published var directTCPCheck = false
     @Published var siteChecks = true
     @Published private(set) var running = false
     @Published private(set) var sampleInFlight = false
@@ -37,6 +38,7 @@ final class Monitor: ObservableObject {
         let inspect = !demo && inspectWireGuard
         let gateway = !demo && probes && localGatewayCheck
         let directDNS = !demo && probes && directDNSCheck
+        let directTCP = !demo && probes && directTCPCheck
         let sites = !demo && probes && siteChecks
         watchTask = Task {
             let clock = ContinuousClock()
@@ -62,6 +64,7 @@ final class Monitor: ObservableObject {
                 if inspect { arguments.append("-inspect-wg") }
                 if gateway { arguments.append("-local-gateway-check") }
                 if directDNS { arguments.append("-direct-dns-check") }
+                if directTCP { arguments.append("-direct-tcp-check") }
                 if sites { arguments.append("-site-checks") }
                 if mark { arguments.append(recovery ? "-mark-up" : "-mark-down") }
                 let input = state

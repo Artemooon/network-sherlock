@@ -46,7 +46,7 @@ struct Workbench: View {
     }
 
     private var consentMessage: String {
-        var message = "Every 15 seconds: TCP to 1.1.1.1:443, 8.8.8.8:443 and [2606:4700:4700::1111]:443, and system lookup of one.one.one.one. Checks stop with the watch."
+        var message = "Every 15 seconds: TCP to 1.1.1.1:443, 8.8.8.8:443 and [2606:4700:4700::1111]:443, and system lookup of one.one.one.one. Ordinary TCP and DNS follow macOS routing and can use the physical connection. Checks stop with the watch."
         if monitor.localGatewayCheck {
             message += " Optional local echo to one identified on-link private IPv4 gateway at first failure and recovery."
         }
@@ -56,7 +56,10 @@ struct Workbench: View {
         if monitor.siteChecks {
             message += " On an incident: github.com, www.google.com and www.wikipedia.org system DNS, IPv4 route, TCP:443 and validated TLS. Also one HTTP/3-only HEAD request over UDP:443 to cloudflare-dns.com at 1.1.1.1 and dns.google at 8.8.8.8, only through a verified matching tunnel. No redirects or TCP fallback."
         }
-        return message + " No outside-VPN Internet test, uploads of diagnostic data, or browsing history."
+        if monitor.directTCPCheck {
+            message += " Outside-VPN comparison: on first measured IPv4 failure or a manual outage report, try TCP to 1.1.1.1:443 and 8.8.8.8:443 on the identified Wi-Fi or Ethernet interface. These destinations may see your physical connection’s public IP. VPN and network policies still apply."
+        }
+        return message + " Checks send no diagnostic reports or browsing history."
     }
 
     private var header: some View {
@@ -242,6 +245,10 @@ struct Workbench: View {
                 Toggle("Check local gateway on outage (optional)", isOn: $monitor.localGatewayCheck)
                     .disabled(!monitor.allowProbes || monitor.sampleInFlight)
                 Text("One interface-bound echo to the identified on-link private IPv4 gateway at first failure and recovery.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle("Compare TCP outside the VPN on outage (optional)", isOn: $monitor.directTCPCheck)
+                    .disabled(!monitor.allowProbes || monitor.sampleInFlight)
+                Text("A separate check on an identified Wi-Fi or Ethernet interface. Test destinations may see that connection’s public IP.")
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("Compare DNS directly to configured resolver (optional)", isOn: $monitor.directDNSCheck)
                     .disabled(!monitor.allowProbes || monitor.sampleInFlight)

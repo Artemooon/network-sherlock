@@ -57,6 +57,11 @@ func demo(capture *Capture, extendedVPN bool) (Report, error) {
 	}
 	if strings.HasPrefix(stage, "offline-") {
 		sample = syntheticOfflineSample(sample, stage)
+		if stage == "offline-start" {
+			sample.DirectTCP = &DirectTCPComparison{Interface: "en0", Status: "Synthetic interface-scoped TCP comparison",
+				Probes: []Probe{{Target: ipv4Checks[0], Result: "success", Millis: 28},
+					{Target: ipv4Checks[1], Result: timeoutResult}}}
+		}
 	}
 	if strings.HasPrefix(stage, "progressive-") {
 		sample = syntheticProgressiveSample(sample, stage)
@@ -148,6 +153,7 @@ func demo(capture *Capture, extendedVPN bool) (Report, error) {
 		window.probeSection = report.Sections[2]
 		combined := combinedProbeEvidence(sample, window, report.Sections[0], true)
 		combined.Rows = append(combined.Rows, udpRows(sample)...)
+		combined.Rows = append(combined.Rows, directTCPRows(sample.DirectTCP)...)
 		report.ProbeEvidence = &combined
 		report.UDP, report.UDPState = udpSummary(sample), udpState(sample)
 		traffic := syntheticTraffic(stage)
