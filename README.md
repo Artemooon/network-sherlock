@@ -4,6 +4,9 @@ GUI Application to analyze the state of the network and clearly understand what 
 
 Network Sherlock is a local-first macOS app for investigating internet access that drops after normal use. Its SwiftUI dashboard runs a small Go helper on demand and keeps the current session in memory.
 
+<img width="1181" height="883" alt="image" src="https://github.com/user-attachments/assets/af624ff6-caba-41ad-b5ab-5710bcb190f2" />
+
+
 ## Watch an intermittent outage
 
 1. Select **Start Watching** and review the external check destinations. Starting while online gives useful before evidence, but monitoring can also begin during an outage.
